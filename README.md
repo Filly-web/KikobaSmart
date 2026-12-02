@@ -249,3 +249,10 @@ The M-Koba dashboard and reconciliation expected balance now follow:
 Only collected interest counts as profit; unpaid interest and penalties are excluded. Outstanding loan balances are principal only. Reversed contribution, principal and interest entries are netted out.
 
 The Contributions & Penalties page now includes a Monthly Batch Contribution Upload. Download the Excel template, enter one row per member with SHARE and SOCIAL amounts, optionally specify the weeks covered, select the month/date and upload. Validation is performed for the complete workbook before posting. Posting is atomic; any error rolls back the whole batch. Identical month/date/data uploads are blocked to prevent duplicate posting.
+
+## V3.2.21 – Historical opening loan principal included in M-Koba
+- Corrected the M-Koba outstanding-principal calculation to derive the 31 October 2026 opening loan portfolio from the historical loan register transactions: cumulative loan disbursements less principal repayments up to the approved opening date.
+- Subsequent disbursements and principal repayments after the opening date are then applied once, avoiding omission of pre-November loans and avoiding double counting.
+- Reversals are netted consistently. Interest is excluded from outstanding principal and continues to count as realised profit only when actually collected.
+- For backward compatibility, an older approved opening snapshot's aggregate `loan_principal` is used only where no historical loan-disbursement ledger exists.
+- No database schema changes, table resets, or record deletions are required.

@@ -7,7 +7,7 @@ The dashboard and reconciliation expected balance now use the approved net-fund 
 
 - SHARE and SOCIAL are taken from the approved opening balance snapshot plus later posted contributions.
 - Reversed contribution entries are deducted.
-- Outstanding loans mean unpaid principal only. Opening unpaid principal is taken from the approved opening balance snapshot, then later disbursements and principal repayments are applied.
+- Outstanding loans mean unpaid principal only. Opening unpaid principal is derived from the historical loan register transactions through the approved opening date (historical disbursements less principal repayments), then later disbursements and principal repayments are applied. A legacy aggregate opening principal is used only when no historical loan-disbursement ledger exists.
 - Realised profit includes posted loan interest receipts only, net of reversals.
 - Unpaid interest, penalties, future interest and other cash movements are excluded.
 - The separate consolidated cash ledger remains available for tracing wallet cash movements; it is not the M-Koba net-fund formula.

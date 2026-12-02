@@ -631,12 +631,34 @@ def mkoba_balance_components(as_at, member_id=None):
     # later posted entries and reversals without counting pre-snapshot history twice.
     share = opening.get("share", Decimal("0")) + _net_posted_category("SHARE", as_at, movement_start, member_id)
     social = opening.get("social", Decimal("0")) + _net_posted_category("SOCIAL", as_at, movement_start, member_id)
-    # Opening loan principal is the unpaid principal at the snapshot date.
-    # Without a snapshot, derive it from all recorded disbursements less principal paid.
+    # The approved 31 October opening sheet intentionally does not carry an
+    # aggregate loan figure: each historic loan is imported individually. Those
+    # imported disbursement/repayment transactions are dated on or before
+    # 30 October, so they must be rolled forward to establish opening unpaid
+    # principal. Previously this branch read OpeningBalance.loan_principal
+    # (normally zero), which omitted the entire historic loan portfolio.
     if snapshot:
-        principal = opening.get("loan_principal", Decimal("0"))
+        historic_disbursement = Transaction.query.filter(
+            Transaction.category == "LOAN_DISBURSEMENT",
+            Transaction.transaction_date <= snapshot.opening_date,
+            Transaction.status.in_(["Posted", "Reversal"])
+        )
+        if member_id:
+            historic_disbursement = historic_disbursement.filter_by(member_id=member_id)
+        has_historic_loan_register = historic_disbursement.first() is not None
+        if has_historic_loan_register:
+            principal = (
+                _net_posted_category("LOAN_DISBURSEMENT", snapshot.opening_date, None, member_id)
+                - _net_posted_category("LOAN_PRINCIPAL", snapshot.opening_date, None, member_id)
+            )
+        else:
+            # Backward-compatible fallback for older approved snapshots that
+            # stored an aggregate opening principal but have no loan ledger.
+            principal = opening.get("loan_principal", Decimal("0"))
     else:
         principal = Decimal("0")
+    # Add only loan movements after the approved opening date. This prevents
+    # historical opening transactions from being counted a second time.
     principal += _net_posted_category("LOAN_DISBURSEMENT", as_at, movement_start, member_id)
     principal -= _net_posted_category("LOAN_PRINCIPAL", as_at, movement_start, member_id)
     principal = max(principal, Decimal("0"))

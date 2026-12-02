@@ -48,3 +48,16 @@ def test_user_example_opening_wallet_balance_is_85000():
     interest_collected = Decimal("5000")
     expected = opening_contributions - loan_disbursement + principal_repaid + interest_collected
     assert expected == Decimal("85000")
+
+
+def test_mkoba_outstanding_principal_rolls_historical_loan_register_into_opening():
+    start = APP.index("def mkoba_balance_components(")
+    end = APP.index("def expected_mkoba(", start)
+    fn = APP[start:end]
+    assert 'Transaction.category == "LOAN_DISBURSEMENT"' in fn
+    assert 'Transaction.transaction_date <= snapshot.opening_date' in fn
+    assert '_net_posted_category("LOAN_DISBURSEMENT", snapshot.opening_date, None, member_id)' in fn
+    assert '_net_posted_category("LOAN_PRINCIPAL", snapshot.opening_date, None, member_id)' in fn
+    assert 'opening.get("loan_principal", Decimal("0"))' in fn  # legacy fallback only
+    assert '_net_posted_category("LOAN_DISBURSEMENT", as_at, movement_start, member_id)' in fn
+    assert '_net_posted_category("LOAN_PRINCIPAL", as_at, movement_start, member_id)' in fn
