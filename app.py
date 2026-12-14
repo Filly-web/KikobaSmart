@@ -2084,6 +2084,75 @@ def create_app():
         vals.setdefault("grace_days","0"); vals.setdefault("deadline_day","30")
         vals.setdefault("minimum_effective_month",add_months(date.today().replace(day=1),1).strftime("%Y-%m"))
         return render_template("settings.html",vals=vals)
+    def loan_reconciliation_rows():
+        """Compare loan schedule paid totals with surviving posted repayment rows."""
+        output=[]
+        for loan in Loan.query.order_by(Loan.loan_no).all():
+            posted=(Transaction.query.filter_by(loan_id=loan.id, status="Posted")
+                .filter(Transaction.category.in_(["LOAN_PRINCIPAL","LOAN_INTEREST"])).all())
+            ledger={}
+            unassigned=[]
+            for txn in posted:
+                m=re.search(r"instalment\s+(\d+)", txn.description or "", re.I)
+                if not m:
+                    m=re.search(r"-(?:I|P)-(\d{3})$", txn.reference or "", re.I)
+                if not m:
+                    unassigned.append(txn.reference)
+                    continue
+                no=int(m.group(1)); bucket=ledger.setdefault(no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
+                bucket["principal" if txn.category=="LOAN_PRINCIPAL" else "interest"] += money(txn.amount)
+            differences=[]
+            for inst in loan.schedules:
+                expected=ledger.get(inst.installment_no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
+                current_p=money(inst.principal_paid); current_i=money(inst.interest_paid)
+                if current_p != expected["principal"] or current_i != expected["interest"]:
+                    differences.append({"no":inst.installment_no,"current_p":current_p,"ledger_p":expected["principal"],
+                        "current_i":current_i,"ledger_i":expected["interest"]})
+            if differences or unassigned:
+                output.append({"loan":loan,"differences":differences,"unassigned":unassigned,
+                    "posted_count":len(posted),"ledger_p":sum((v["principal"] for v in ledger.values()),Decimal("0.00")),
+                    "ledger_i":sum((v["interest"] for v in ledger.values()),Decimal("0.00"))})
+        return output
+
+    @app.route("/admin/loan-reconciliation")
+    @roles_required("Administrator")
+    def loan_reconciliation():
+        return render_template("loan_reconciliation.html", rows=loan_reconciliation_rows(),
+            mkoba=mkoba_balance_components(date.today()), as_at=date.today())
+
+    @app.route("/admin/loan-reconciliation/<int:loan_id>/repair", methods=["POST"])
+    @roles_required("Administrator")
+    def repair_loan_reconciliation(loan_id):
+        """Rebuild schedule paid allocations from surviving posted repayment transactions only."""
+        loan=db.get_or_404(Loan,loan_id)
+        try:
+            posted=(Transaction.query.filter_by(loan_id=loan.id,status="Posted")
+                .filter(Transaction.category.in_(["LOAN_PRINCIPAL","LOAN_INTEREST"])).with_for_update().all())
+            allocations={inst.installment_no:{"principal":Decimal("0.00"),"interest":Decimal("0.00")} for inst in loan.schedules}
+            for txn in posted:
+                m=re.search(r"instalment\s+(\d+)",txn.description or "",re.I)
+                if not m: m=re.search(r"-(?:I|P)-(\d{3})$",txn.reference or "",re.I)
+                if not m: raise ValueError(f"Cannot safely allocate {txn.reference}; no schedule changes were made.")
+                no=int(m.group(1))
+                if no not in allocations: raise ValueError(f"Instalment {no} does not exist for {loan.loan_no}; no changes were made.")
+                key="principal" if txn.category=="LOAN_PRINCIPAL" else "interest"
+                allocations[no][key]+=money(txn.amount)
+            for inst in loan.schedules:
+                values=allocations[inst.installment_no]
+                if values["principal"] > money(inst.principal_due) or values["interest"] > money(inst.interest_due):
+                    raise ValueError(f"Posted ledger exceeds instalment {inst.installment_no} due amount; no changes were made.")
+            for inst in loan.schedules:
+                values=allocations[inst.installment_no]
+                inst.principal_paid=values["principal"]
+                inst.interest_paid=values["interest"]
+            p_out,i_out=loan_outstanding(loan)
+            loan.status="Closed" if p_out+i_out==0 else "Active"
+            db.session.commit()
+            flash(f"Loan {loan.loan_no} schedule rebuilt from {len(posted)} surviving posted repayment entries. Outstanding principal TZS {fmt(p_out)}; interest TZS {fmt(i_out)}. M-Koba figures have been recalculated from the posted ledger.","success")
+        except Exception as e:
+            db.session.rollback(); flash(f"Repair stopped safely: {e}","danger")
+        return redirect(url_for("loan_reconciliation"))
+
     @app.route("/transactions/<int:tid>/reverse",methods=["POST"])
     @roles_required("Administrator","Chairman")
     def reverse_transaction(tid):
