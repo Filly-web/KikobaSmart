@@ -2087,17 +2087,77 @@ def create_app():
     @app.route("/transactions/<int:tid>/reverse",methods=["POST"])
     @roles_required("Administrator","Chairman")
     def reverse_transaction(tid):
+        """Permanently delete a wrongly posted transaction and undo loan allocations.
+
+        A repayment created by apply_repayment is stored as separate interest/principal
+        rows with a shared REP-<token> prefix and an installment number in its reference.
+        Deleting either component therefore deletes the complete repayment batch and
+        restores every affected installment. No reversal transaction is created.
+        """
         tx=db.get_or_404(Transaction,tid)
-        reason=request.form.get("reason","").strip()
-        if not reason: flash("A reversal reason is mandatory.","danger"); return redirect(request.referrer or url_for("reports"))
-        if tx.status!="Posted": flash("Only posted transactions can be reversed.","warning")
-        else:
-            tx.status="Reversed"
-            rev=Transaction(reference="REV-"+secrets.token_hex(6).upper(),member_id=tx.member_id,loan_id=tx.loan_id,
-                period_id=tx.period_id,txn_type="Reversal",category=tx.category,amount=tx.amount,
-                transaction_date=date.today(),description="Reversal of "+tx.reference,created_by=current_user().id,status="Reversal")
-            db.session.add(rev)
-            db.session.commit(); flash("Transaction reversed and original transaction retained with reversal status.","success")
+        if tx.status != "Posted":
+            flash("Only currently posted transactions can be permanently deleted.", "warning")
+            return redirect(request.referrer or url_for("reports"))
+        try:
+            delete_rows=[tx]
+            loan = db.session.get(Loan, tx.loan_id) if tx.loan_id else None
+            if loan and tx.category == "LOAN_DISBURSEMENT":
+                raise ValueError("A loan disbursement cannot be deleted from transaction history because it is linked to the loan principal record. Use the authorised loan-management correction process.")
+            if loan and tx.category in {"LOAN_PRINCIPAL", "LOAN_INTEREST"}:
+                # REP receipts are split over principal/interest and potentially
+                # several instalments. Remove every split row from that one receipt.
+                match=re.match(r"^(REP-[A-F0-9]+)-(?:I|P)-\d{3}$", tx.reference, re.I)
+                if match:
+                    batch_prefix=match.group(1)
+                    delete_rows=(Transaction.query.filter(
+                        Transaction.loan_id == loan.id,
+                        Transaction.status == "Posted",
+                        Transaction.reference.like(batch_prefix + "-%"),
+                        Transaction.category.in_(["LOAN_PRINCIPAL", "LOAN_INTEREST"])
+                    ).with_for_update().all())
+                # Validate every schedule link before changing anything. This avoids
+                # deleting a receipt while leaving its installment balance incorrect.
+                restorations=[]
+                for row in delete_rows:
+                    if row.category not in {"LOAN_PRINCIPAL", "LOAN_INTEREST"}:
+                        continue
+                    ref_match=re.search(r"instalment\s+(\d+)", row.description or "", re.I)
+                    if not ref_match:
+                        ref_match=re.search(r"-(?:I|P)-(\d{3})$", row.reference, re.I)
+                    if not ref_match:
+                        raise ValueError(f"Cannot safely identify the instalment for {row.reference}. No data was changed.")
+                    installment_no=int(ref_match.group(1))
+                    installment=LoanInstallment.query.filter_by(loan_id=loan.id, installment_no=installment_no).with_for_update().first()
+                    if not installment:
+                        raise ValueError(f"Instalment {installment_no} for {loan.loan_no} was not found. No data was changed.")
+                    amount=money(row.amount)
+                    if row.category == "LOAN_PRINCIPAL":
+                        if money(installment.principal_paid) < amount:
+                            raise ValueError(f"Principal allocation mismatch for {row.reference}. No data was changed.")
+                        restorations.append((installment, "principal_paid", amount))
+                    else:
+                        if money(installment.interest_paid) < amount:
+                            raise ValueError(f"Interest allocation mismatch for {row.reference}. No data was changed.")
+                        restorations.append((installment, "interest_paid", amount))
+                for installment, field, amount in restorations:
+                    setattr(installment, field, money(getattr(installment, field)) - amount)
+                remaining_principal, remaining_interest=loan_outstanding(loan)
+                loan.status="Closed" if remaining_principal + remaining_interest == 0 else "Active"
+
+            row_ids=[row.id for row in delete_rows]
+            # Remove dependent weekly allocation rows explicitly for databases where
+            # SQLite/PostgreSQL foreign-key cascade enforcement differs.
+            ContributionWeekAllocation.query.filter(ContributionWeekAllocation.transaction_id.in_(row_ids)).delete(synchronize_session=False)
+            # Clear legacy self-links before deleting, including links to a paired row.
+            Transaction.query.filter(Transaction.reversed_by.in_(row_ids)).update({Transaction.reversed_by: None}, synchronize_session=False)
+            for row in delete_rows:
+                db.session.delete(row)
+            db.session.commit()
+            removed_total=sum((money(row.amount) for row in delete_rows), Decimal("0.00"))
+            flash(f"Transaction permanently deleted. {len(delete_rows)} transaction record(s) removed; TZS {fmt(removed_total)} removed from the posted records.", "success")
+        except Exception as e:
+            db.session.rollback()
+            flash(f"Permanent deletion failed safely. No changes were committed. Details: {e}", "danger")
         return redirect(request.referrer or url_for("reports"))
     @app.route("/admin/clear-monthly-entries", methods=["GET", "POST"])
     @roles_required("Administrator")

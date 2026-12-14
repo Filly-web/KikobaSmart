@@ -256,3 +256,12 @@ The Contributions & Penalties page now includes a Monthly Batch Contribution Upl
 - Reversals are netted consistently. Interest is excluded from outstanding principal and continues to count as realised profit only when actually collected.
 - For backward compatibility, an older approved opening snapshot's aggregate `loan_principal` is used only where no historical loan-disbursement ledger exists.
 - No database schema changes, table resets, or record deletions are required.
+
+## V3.2.22 – Permanent deletion of wrongly posted transactions
+
+- The transaction-history action now permanently deletes a posted transaction after an explicit browser confirmation; it no longer creates a reversal entry or retains a reversed transaction row.
+- For repayments posted through the loan repayment form, selecting either the principal or interest component deletes the complete linked `REP-...` repayment batch, including all split components across instalments.
+- The corresponding `LoanInstallment.principal_paid` and `LoanInstallment.interest_paid` allocations are reduced, the loan outstanding amounts are recalculated from the restored schedule, and the loan status is refreshed.
+- Linked contribution-week allocation rows and legacy self-references are removed before transaction deletion. The operation is atomic and rolls back if the schedule allocation cannot be safely identified or does not reconcile.
+- Loan disbursement transactions are protected from deletion through transaction history because deleting only the cash transaction would leave the loan principal record inconsistent.
+- This operation is destructive and cannot be undone from the application. Take a database backup before deployment and before deleting production transactions.
