@@ -2169,6 +2169,18 @@ def create_app():
             return redirect(request.referrer or url_for("reports"))
         try:
             delete_rows=[tx]
+            # If the selected transaction was previously reversed, permanently remove
+            # its linked legacy reversal row as well. Leaving that Reversal row behind
+            # makes _net_posted_category treat the deleted repayment as a negative
+            # repayment, which increases outstanding principal a second time and
+            # understates the M-Koba balance by exactly the reversed principal amount.
+            linked_ids=set()
+            if tx.reversed_by:
+                linked_ids.add(tx.reversed_by)
+            linked_ids.update(r.id for r in Transaction.query.filter_by(reversed_by=tx.id).all())
+            if linked_ids:
+                linked_rows=Transaction.query.filter(Transaction.id.in_(linked_ids)).all()
+                delete_rows.extend(r for r in linked_rows if r.id != tx.id)
             loan = db.session.get(Loan, tx.loan_id) if tx.loan_id else None
             if loan and tx.category == "LOAN_DISBURSEMENT":
                 raise ValueError("A loan disbursement cannot be deleted from transaction history because it is linked to the loan principal record. Use the authorised loan-management correction process.")
@@ -2178,17 +2190,22 @@ def create_app():
                 match=re.match(r"^(REP-[A-F0-9]+)-(?:I|P)-\d{3}$", tx.reference, re.I)
                 if match:
                     batch_prefix=match.group(1)
-                    delete_rows=(Transaction.query.filter(
+                    batch_rows=(Transaction.query.filter(
                         Transaction.loan_id == loan.id,
                         Transaction.status == "Posted",
                         Transaction.reference.like(batch_prefix + "-%"),
                         Transaction.category.in_(["LOAN_PRINCIPAL", "LOAN_INTEREST"])
                     ).with_for_update().all())
+                    known={r.id for r in delete_rows}
+                    delete_rows.extend(r for r in batch_rows if r.id not in known)
                 # Validate every schedule link before changing anything. This avoids
                 # deleting a receipt while leaving its installment balance incorrect.
                 restorations=[]
                 for row in delete_rows:
-                    if row.category not in {"LOAN_PRINCIPAL", "LOAN_INTEREST"}:
+                    # Only Posted repayment rows changed the installment allocation.
+                    # Legacy Reversal rows are deleted with their original transaction,
+                    # but must not be subtracted from the schedule a second time.
+                    if row.status != "Posted" or row.category not in {"LOAN_PRINCIPAL", "LOAN_INTEREST"}:
                         continue
                     ref_match=re.search(r"instalment\s+(\d+)", row.description or "", re.I)
                     if not ref_match:
