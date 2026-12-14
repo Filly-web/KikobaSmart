@@ -1615,6 +1615,33 @@ def create_app():
         r.status="Approved"; r.reviewed_by=current_user().id
         db.session.commit(); flash("Reconciliation reviewed. Any difference remains recorded.","success")
         return redirect(url_for("reconciliation"))
+    @app.route("/cash-movements/align-mkoba", methods=["POST"])
+    @roles_required("Administrator", "Chairman")
+    def align_cash_ledger_to_mkoba():
+        """Post a transparent cash-ledger adjustment to align wallet cash with net M-Koba value."""
+        as_at = date.today()
+        current_cash = money(mkoba_cashflow(as_at)["closing"])
+        target_mkoba = money(expected_mkoba(as_at))
+        difference = (target_mkoba - current_cash).quantize(CENT)
+        if difference == 0:
+            flash("M-Koba cash ledger already agrees with the calculated M-Koba balance. No adjustment was posted.", "info")
+            return redirect(url_for("cash_movements"))
+        reason = (request.form.get("reason") or "Align cash ledger with calculated M-Koba balance").strip()
+        if not reason:
+            reason = "Align cash ledger with calculated M-Koba balance"
+        movement = CashMovement(
+            movement_date=as_at,
+            category="Other adjustment",
+            amount=abs(difference),
+            direction="IN" if difference > 0 else "OUT",
+            description=f"M-Koba balance alignment. {reason}. Cash ledger before: {fmt(current_cash)}; calculated M-Koba target: {fmt(target_mkoba)}.",
+            created_by=current_user().id,
+        )
+        db.session.add(movement)
+        db.session.commit()
+        flash(f"M-Koba cash ledger aligned by TZS {fmt(abs(difference))}. New cash-ledger balance: TZS {fmt(target_mkoba)}. The underlying loan and contribution records were not changed.", "success")
+        return redirect(url_for("cash_movements"))
+
     @app.route("/cash-movements",methods=["GET","POST"])
     @roles_required("Administrator","Chairman","Accountant")
     def cash_movements():
@@ -1643,8 +1670,10 @@ def create_app():
                 flash("M-Koba cash movement recorded.","success")
             return redirect(url_for("cash_movements"))
         as_at=date.today()
+        cashflow = mkoba_cashflow(as_at)
         return render_template("cash_movements.html",rows=CashMovement.query.order_by(CashMovement.movement_date.desc()).all(),
-            ledger=mkoba_cash_ledger(as_at),cashflow=mkoba_cashflow(as_at))
+            ledger=mkoba_cash_ledger(as_at),cashflow=cashflow,
+            calculated_mkoba=expected_mkoba(as_at), alignment_difference=money(expected_mkoba(as_at))-money(cashflow["closing"]))
     @app.route("/reports")
     @login_required
     def reports():
