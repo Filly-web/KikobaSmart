@@ -4,22 +4,23 @@
   <div class="col-sm-6 col-lg-3"><div class="metric-card"><div class="metric-label">Calculated opening M-Koba balance</div><div class="metric-value">{{fmt(cashflow.opening)}}</div></div></div>
   <div class="col-sm-6 col-lg-3"><div class="metric-card"><div class="metric-label">Total cash IN</div><div class="metric-value text-success">{{fmt(cashflow.inflows)}}</div></div></div>
   <div class="col-sm-6 col-lg-3"><div class="metric-card"><div class="metric-label">Total cash OUT</div><div class="metric-value text-danger">{{fmt(cashflow.outflows)}}</div></div></div>
-  <div class="col-sm-6 col-lg-3"><div class="metric-card border border-primary"><div class="metric-label">Expected M-Koba balance</div><div class="metric-value">{{fmt(cashflow.closing)}}</div></div></div>
+  <div class="col-sm-6 col-lg-3"><div class="metric-card border border-primary"><div class="metric-label">Cash-ledger closing balance</div><div class="metric-value">{{fmt(cashflow.closing)}}</div></div></div>
 </div>
 <div class="panel mb-3">
   <h5 class="mb-1">Balance alignment control</h5>
-  <div class="small text-muted mb-3">Choose which verified balance is authoritative. The system adjusts only the other balance using a separately disclosed alignment entry. Loan repayments, principal, shares and social contributions are not edited.</div>
+  <div class="small text-muted mb-3">Choose the ongoing balance shown on the main dashboard. The M-Koba formula is SHARE + SOCIAL − outstanding loan principal + collected interest. Once selected, normal posted IN/OUT movements update the controlling balance. Source loan and contribution transactions are not rewritten.</div>
   <div class="row g-3 mb-3">
-    <div class="col-md-6"><div class="border rounded p-3 h-100"><div class="fw-semibold">Verified cash balance</div><div class="fs-4">TZS {{fmt(cashflow.closing)}}</div><small class="text-muted">Cash-led option: align the calculated M-Koba position to this cash balance.</small></div></div>
-    <div class="col-md-6"><div class="border rounded p-3 h-100"><div class="fw-semibold">Calculated M-Koba balance</div><div class="fs-4">TZS {{fmt(calculated_mkoba)}}</div><small class="text-muted">M-Koba-led option: align the cash ledger to this balance.</small></div></div>
+    <div class="col-md-6"><div class="border rounded p-3 h-100"><div class="fw-semibold">Cash-ledger balance</div><div class="fs-4">TZS {{fmt(cashflow.closing)}}</div><small class="text-muted">Cash-led option: align the calculated M-Koba position to this cash balance.</small></div></div>
+    <div class="col-md-6"><div class="border rounded p-3 h-100"><div class="fw-semibold">Formula-based M-Koba balance</div><div class="fs-4">TZS {{fmt(calculated_mkoba)}}</div><small class="text-muted">M-Koba-led option: align the cash ledger to this balance.</small></div></div>
   </div>
   <div class="small mb-3">Difference (cash minus M-Koba): <strong class="{% if alignment_difference < 0 %}text-danger{% elif alignment_difference > 0 %}text-success{% endif %}">{{fmt(-alignment_difference)}}</strong></div>
   {% if user and user.role in ["Administrator", "Chairman"] %}
-  <form method="post" action="{{url_for('align_cash_ledger_to_mkoba')}}" onsubmit="return confirm('Apply the selected balance alignment? This creates a separately disclosed adjustment and does not edit loan or contribution transactions.');">
+  <div class="small mb-2">Current dashboard control: <strong>{{ 'Cash Balance' if balance_basis == 'cash' else 'M-Koba Formula' }}</strong> · Selected balance: <strong>TZS {{fmt(selected_balance)}}</strong></div>
+  <form method="post" action="{{url_for('align_cash_ledger_to_mkoba')}}" onsubmit="return confirm('Save this as the ongoing controlling balance for the dashboard? Future posted IN/OUT movements will update it normally.');">
     <div class="row g-2 align-items-end">
-      <div class="col-md-4"><label class="form-label">Controlling balance</label><select class="form-select" name="basis" required><option value="cash">Use verified cash balance</option><option value="mkoba" selected>Use calculated M-Koba balance</option></select></div>
+      <div class="col-md-4"><label class="form-label">Controlling balance</label><select class="form-select" name="basis" required><option value="cash" {% if balance_basis == 'cash' %}selected{% endif %}>Use Cash Balance</option><option value="mkoba" {% if balance_basis == 'mkoba' %}selected{% endif %}>Use M-Koba Formula</option></select></div>
       <div class="col-md-5"><label class="form-label">Reason / reference</label><input class="form-control" name="reason" placeholder="Enter verification source or reason" required></div>
-      <div class="col-md-3"><button class="btn btn-primary w-100" type="submit" {% if alignment_difference == 0 %}disabled{% endif %}>Align balances</button></div>
+      <div class="col-md-3"><button class="btn btn-primary w-100" type="submit">Save balance basis</button></div>
     </div>
   </form>
   {% endif %}

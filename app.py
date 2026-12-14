@@ -678,11 +678,25 @@ def mkoba_balance_components(as_at, member_id=None):
             "realised_profit": realised_profit, "balance": balance}
 
 def expected_mkoba(as_at):
-    """M-Koba net-fund balance, including separately disclosed cash-led alignments."""
-    base = mkoba_balance_components(as_at)["balance"]
-    adjustments = MkobaBalanceAdjustment.query.filter(MkobaBalanceAdjustment.adjustment_date <= as_at).all()
-    net_adjustment = sum((money(x.amount) if x.direction == "IN" else -money(x.amount) for x in adjustments), Decimal("0"))
-    return base + net_adjustment
+    """Expected M-Koba net-fund balance from the approved formula only.
+
+    Formula: SHARE + SOCIAL - outstanding principal + collected interest.
+    Balance alignment is a display/control choice and must not distort these
+    underlying components or create a second financial movement.
+    """
+    return mkoba_balance_components(as_at)["balance"]
+
+def mkoba_balance_basis():
+    """Persisted authoritative balance basis: 'cash' or 'mkoba'."""
+    setting = Setting.query.filter_by(key="mkoba_balance_basis").first()
+    value = (setting.value if setting else "mkoba").strip().lower()
+    return value if value in {"cash", "mkoba"} else "mkoba"
+
+def selected_mkoba_balance(as_at):
+    """Dashboard balance follows the selected basis and its normal future movements."""
+    if mkoba_balance_basis() == "cash":
+        return money(mkoba_cashflow(as_at)["closing"])
+    return money(expected_mkoba(as_at))
 
 # Backward-compatible internal alias for existing integrations.
 def expected_mpesa(as_at):
@@ -744,7 +758,8 @@ def create_app():
         interest=sum((loan_outstanding(l)[1] for l in loans),Decimal("0"))
         interest_realised=mkoba_components["realised_profit"]
         cashflow=mkoba_cashflow(d)
-        cash=mkoba_components["balance"]
+        balance_basis=mkoba_balance_basis()
+        cash=selected_mkoba_balance(d)
         members=Member.query.filter_by(active=True).count() if not mid else 1
         overdue_rows=overdue_obligations(d, mid)
         overdue_summary=overdue_member_summary(overdue_rows)
@@ -788,7 +803,8 @@ def create_app():
         year_goal_remaining = max(Decimal("0"), year_goal_target-year_goal_actual)
         year_goal_percent = min(100, float((year_goal_actual/year_goal_target*100) if year_goal_target else 0))
         return render_template("dashboard.html",t=t,loans=loans,principal=principal,interest=interest,
-            interest_realised=interest_realised,cash=cash,cashflow=cashflow,mkoba_components=mkoba_components,members=members,as_at=d,
+            interest_realised=interest_realised,cash=cash,cashflow=cashflow,mkoba_components=mkoba_components,
+            balance_basis=balance_basis,members=members,as_at=d,
             overdue_rows=overdue_rows,overdue_summary=overdue_summary,overdue_totals=overdue_totals,
             member_options=member_options,selected_member=selected_member,individual_weeks=individual_weeks,
             individual_totals=individual_totals,individual_principal=individual_principal,individual_interest=individual_interest,
@@ -1631,38 +1647,35 @@ def create_app():
     @app.route("/cash-movements/align-mkoba", methods=["POST"])
     @roles_required("Administrator", "Chairman")
     def align_cash_ledger_to_mkoba():
-        """Align either balance to the selected authoritative balance, transparently."""
+        """Select the ongoing authoritative balance basis; do not alter source ledgers."""
         as_at = date.today()
         basis = (request.form.get("basis") or "mkoba").strip().lower()
-        reason = (request.form.get("reason") or "Balance alignment").strip() or "Balance alignment"
-        cash_balance = money(mkoba_cashflow(as_at)["closing"])
-        mkoba_balance = money(expected_mkoba(as_at))
-        difference = (cash_balance - mkoba_balance).quantize(CENT)
-        if difference == 0:
-            flash("Cash and M-Koba balances already agree. No adjustment was posted.", "info")
-            return redirect(url_for("cash_movements"))
-        if basis == "cash":
-            # Cash is authoritative: adjust the separately disclosed M-Koba net position.
-            adjustment = MkobaBalanceAdjustment(
-                adjustment_date=as_at, amount=abs(difference),
-                direction="IN" if difference > 0 else "OUT",
-                description=f"Cash-led M-Koba balance alignment. {reason}. Verified cash balance: {fmt(cash_balance)}; M-Koba before: {fmt(mkoba_balance)}.",
-                created_by=current_user().id)
-            db.session.add(adjustment)
-            db.session.commit()
-            flash(f"M-Koba balance aligned to verified cash balance of TZS {fmt(cash_balance)}. Underlying loans and contributions were not changed.", "success")
-        elif basis == "mkoba":
-            # M-Koba is authoritative: adjust cash ledger to match it.
-            movement = CashMovement(
-                movement_date=as_at, category="Other adjustment", amount=abs(difference),
-                direction="IN" if difference < 0 else "OUT",
-                description=f"M-Koba-led cash ledger alignment. {reason}. Cash before: {fmt(cash_balance)}; verified M-Koba target: {fmt(mkoba_balance)}.",
-                created_by=current_user().id)
-            db.session.add(movement)
-            db.session.commit()
-            flash(f"Cash ledger aligned to M-Koba balance of TZS {fmt(mkoba_balance)}. Underlying loans and contributions were not changed.", "success")
-        else:
+        reason = (request.form.get("reason") or "Balance basis selection").strip() or "Balance basis selection"
+        if basis not in {"cash", "mkoba"}:
             abort(400)
+        cash_balance = money(mkoba_cashflow(as_at)["closing"])
+        formula_balance = money(expected_mkoba(as_at))
+        setting = Setting.query.filter_by(key="mkoba_balance_basis").first()
+        if setting is None:
+            setting = Setting(key="mkoba_balance_basis", value=basis)
+            db.session.add(setting)
+        else:
+            setting.value = basis
+        # When M-Koba is authoritative, create a transparent cash-ledger alignment
+        # entry so the cash ledger starts from the selected formula balance. When
+        # cash is authoritative, no artificial M-Koba adjustment is posted: the
+        # dashboard reads the cash ledger directly.
+        if basis == "mkoba":
+            difference = (formula_balance - cash_balance).quantize(CENT)
+            if difference:
+                db.session.add(CashMovement(
+                    movement_date=as_at, category="Balance alignment", amount=abs(difference),
+                    direction="IN" if difference > 0 else "OUT",
+                    description=f"M-Koba-led balance selection. {reason}. Cash before: {fmt(cash_balance)}; formula M-Koba balance: {fmt(formula_balance)}.",
+                    created_by=current_user().id))
+        db.session.commit()
+        selected_value = cash_balance if basis == "cash" else formula_balance
+        flash(f"{basis.upper()} is now the controlling M-Koba dashboard balance: TZS {fmt(selected_value)}. Future posted IN/OUT movements will update the selected balance normally.", "success")
         return redirect(url_for("cash_movements"))
 
     @app.route("/cash-movements",methods=["GET","POST"])
@@ -1694,9 +1707,13 @@ def create_app():
             return redirect(url_for("cash_movements"))
         as_at=date.today()
         cashflow = mkoba_cashflow(as_at)
+        formula_balance = expected_mkoba(as_at)
+        basis = mkoba_balance_basis()
         return render_template("cash_movements.html",rows=CashMovement.query.order_by(CashMovement.movement_date.desc()).all(),
             ledger=mkoba_cash_ledger(as_at),cashflow=cashflow,
-            calculated_mkoba=expected_mkoba(as_at), alignment_difference=money(expected_mkoba(as_at))-money(cashflow["closing"]))
+            calculated_mkoba=formula_balance, balance_basis=basis,
+            selected_balance= cashflow["closing"] if basis == "cash" else formula_balance,
+            alignment_difference=money(formula_balance)-money(cashflow["closing"]))
     @app.route("/reports")
     @login_required
     def reports():
