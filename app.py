@@ -167,6 +167,16 @@ class MpesaReconciliation(db.Model):
     prepared_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     reviewed_by = db.Column(db.Integer, db.ForeignKey("user.id"))
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+class MkobaBalanceAdjustment(db.Model):
+    """Transparent non-cash adjustment when verified cash is the controlling balance."""
+    id = db.Column(db.Integer, primary_key=True)
+    adjustment_date = db.Column(db.Date, nullable=False)
+    amount = db.Column(db.Numeric(14,2), nullable=False)
+    direction = db.Column(db.String(10), nullable=False)  # IN or OUT to M-Koba net position
+    description = db.Column(db.String(500), nullable=False)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
 class CashMovement(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     movement_date = db.Column(db.Date, nullable=False)
@@ -668,8 +678,11 @@ def mkoba_balance_components(as_at, member_id=None):
             "realised_profit": realised_profit, "balance": balance}
 
 def expected_mkoba(as_at):
-    """M-Koba balance per the group net-fund formula, not wallet cashflow."""
-    return mkoba_balance_components(as_at)["balance"]
+    """M-Koba net-fund balance, including separately disclosed cash-led alignments."""
+    base = mkoba_balance_components(as_at)["balance"]
+    adjustments = MkobaBalanceAdjustment.query.filter(MkobaBalanceAdjustment.adjustment_date <= as_at).all()
+    net_adjustment = sum((money(x.amount) if x.direction == "IN" else -money(x.amount) for x in adjustments), Decimal("0"))
+    return base + net_adjustment
 
 # Backward-compatible internal alias for existing integrations.
 def expected_mpesa(as_at):
@@ -1618,28 +1631,38 @@ def create_app():
     @app.route("/cash-movements/align-mkoba", methods=["POST"])
     @roles_required("Administrator", "Chairman")
     def align_cash_ledger_to_mkoba():
-        """Post a transparent cash-ledger adjustment to align wallet cash with net M-Koba value."""
+        """Align either balance to the selected authoritative balance, transparently."""
         as_at = date.today()
-        current_cash = money(mkoba_cashflow(as_at)["closing"])
-        target_mkoba = money(expected_mkoba(as_at))
-        difference = (target_mkoba - current_cash).quantize(CENT)
+        basis = (request.form.get("basis") or "mkoba").strip().lower()
+        reason = (request.form.get("reason") or "Balance alignment").strip() or "Balance alignment"
+        cash_balance = money(mkoba_cashflow(as_at)["closing"])
+        mkoba_balance = money(expected_mkoba(as_at))
+        difference = (cash_balance - mkoba_balance).quantize(CENT)
         if difference == 0:
-            flash("M-Koba cash ledger already agrees with the calculated M-Koba balance. No adjustment was posted.", "info")
+            flash("Cash and M-Koba balances already agree. No adjustment was posted.", "info")
             return redirect(url_for("cash_movements"))
-        reason = (request.form.get("reason") or "Align cash ledger with calculated M-Koba balance").strip()
-        if not reason:
-            reason = "Align cash ledger with calculated M-Koba balance"
-        movement = CashMovement(
-            movement_date=as_at,
-            category="Other adjustment",
-            amount=abs(difference),
-            direction="IN" if difference > 0 else "OUT",
-            description=f"M-Koba balance alignment. {reason}. Cash ledger before: {fmt(current_cash)}; calculated M-Koba target: {fmt(target_mkoba)}.",
-            created_by=current_user().id,
-        )
-        db.session.add(movement)
-        db.session.commit()
-        flash(f"M-Koba cash ledger aligned by TZS {fmt(abs(difference))}. New cash-ledger balance: TZS {fmt(target_mkoba)}. The underlying loan and contribution records were not changed.", "success")
+        if basis == "cash":
+            # Cash is authoritative: adjust the separately disclosed M-Koba net position.
+            adjustment = MkobaBalanceAdjustment(
+                adjustment_date=as_at, amount=abs(difference),
+                direction="IN" if difference > 0 else "OUT",
+                description=f"Cash-led M-Koba balance alignment. {reason}. Verified cash balance: {fmt(cash_balance)}; M-Koba before: {fmt(mkoba_balance)}.",
+                created_by=current_user().id)
+            db.session.add(adjustment)
+            db.session.commit()
+            flash(f"M-Koba balance aligned to verified cash balance of TZS {fmt(cash_balance)}. Underlying loans and contributions were not changed.", "success")
+        elif basis == "mkoba":
+            # M-Koba is authoritative: adjust cash ledger to match it.
+            movement = CashMovement(
+                movement_date=as_at, category="Other adjustment", amount=abs(difference),
+                direction="IN" if difference < 0 else "OUT",
+                description=f"M-Koba-led cash ledger alignment. {reason}. Cash before: {fmt(cash_balance)}; verified M-Koba target: {fmt(mkoba_balance)}.",
+                created_by=current_user().id)
+            db.session.add(movement)
+            db.session.commit()
+            flash(f"Cash ledger aligned to M-Koba balance of TZS {fmt(mkoba_balance)}. Underlying loans and contributions were not changed.", "success")
+        else:
+            abort(400)
         return redirect(url_for("cash_movements"))
 
     @app.route("/cash-movements",methods=["GET","POST"])
