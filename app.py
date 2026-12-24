@@ -344,13 +344,14 @@ def apply_repayment(loan, amount, txn_date, reference, actor):
         if remaining<=0: break
     return amount
 def contribution_minimums_for_period(period_start):
-    """Return the monthly minimums effective for a month.
+    """Weekly policy: SHARE TZS 20,000 and SOCIAL TZS 5,000.
 
-    November 2026 is a fixed transition month: TZS 80,000 SHARE and TZS
-    20,000 SOCIAL per member. From December 2026, effective-dated Group
-    Settings determine the monthly minimums; later edits never rewrite November.
+    Applies consistently to all contribution-obligation periods from Nov-2026,
+    including prior and current months. This changes assessed weekly obligations,
+    not the amount of cash actually received and posted in historical transactions.
+    Pre-Nov-2026 opening balances remain governed by the approved opening batch.
     """
-    if period_start.year == 2026 and period_start.month == 11:
+    if period_start >= date(2026, 11, 1):
         return {"SHARE": Decimal("80000.00"), "SOCIAL": Decimal("20000.00")}
     history = (ContributionMinimumHistory.query
         .filter(ContributionMinimumHistory.effective_from <= period_start)
@@ -359,8 +360,8 @@ def contribution_minimums_for_period(period_start):
         return {"SHARE": money(history.minimum_share), "SOCIAL": money(history.minimum_social)}
     share = Setting.query.filter_by(key="minimum_share").first()
     social = Setting.query.filter_by(key="minimum_social").first()
-    return {"SHARE": money(share.value if share else "50000"),
-            "SOCIAL": money(social.value if social else "50000")}
+    return {"SHARE": money(share.value if share else "80000"),
+            "SOCIAL": money(social.value if social else "20000")}
 
 def overdue_obligations(as_at=None, member_id=None):
     """Return genuinely overdue loan instalments and four-week contribution obligations.
@@ -2148,10 +2149,10 @@ def create_app():
             history.created_by=current_user().id
             db.session.commit(); flash(f"Monthly SHARE and SOCIAL minimums saved effective from {effective_month}. Historical months from that date will use the revised rates, until another effective date takes over.","success"); return redirect(url_for("settings"))
         vals={x.key:x.value for x in Setting.query.all()}
-        vals.setdefault("minimum_contribution","100000"); vals.setdefault("minimum_share","50000"); vals.setdefault("minimum_social","50000"); vals.setdefault("share_pct","50"); vals.setdefault("social_pct","50")
+        vals.setdefault("minimum_contribution","100000"); vals.setdefault("minimum_share","80000"); vals.setdefault("minimum_social","20000"); vals.setdefault("share_pct","50"); vals.setdefault("social_pct","50")
         vals.setdefault("penalty_method","percentage"); vals.setdefault("penalty_rate","30"); vals.setdefault("penalty_fixed","0")
         vals.setdefault("grace_days","0"); vals.setdefault("deadline_day","30")
-        vals.setdefault("minimum_effective_month",add_months(date.today().replace(day=1),1).strftime("%Y-%m"))
+        vals.setdefault("minimum_effective_month","2026-11")
         return render_template("settings.html",vals=vals)
     def loan_reconciliation_rows():
         """Compare loan schedule paid totals with surviving posted repayment rows."""
