@@ -411,16 +411,23 @@ def overdue_obligations(as_at=None, member_id=None):
     contribution_start = date(2026, 11, 1)
     if as_at >= contribution_start and members:
         member_ids = [m.id for m in members]
-        contribution_transactions = Transaction.query.filter(
-            Transaction.member_id.in_(member_ids),
-            Transaction.category.in_(["SHARE", "SOCIAL"]),
-            Transaction.status == "Posted",
-            Transaction.transaction_date >= contribution_start,
-            Transaction.transaction_date <= as_at,
-        ).all()
+        # Allocated contribution period is authoritative; payment date is only
+        # the fallback for legacy receipts that have no period_id.
+        contribution_transactions = (Transaction.query
+            .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
+            .filter(Transaction.member_id.in_(member_ids),
+                    Transaction.category.in_(["SHARE", "SOCIAL"]),
+                    Transaction.status == "Posted",
+                    or_(and_(ContributionPeriod.period >= contribution_start.strftime("%Y-%m"),
+                             ContributionPeriod.period <= as_at.strftime("%Y-%m")),
+                        and_(Transaction.period_id.is_(None),
+                             Transaction.transaction_date >= contribution_start,
+                             Transaction.transaction_date <= as_at)))
+            .all())
         paid_by_month = {}
         for tx in contribution_transactions:
-            key = (tx.member_id, tx.transaction_date.strftime("%Y-%m"), tx.category)
+            allocated_period = tx.period.period if tx.period else tx.transaction_date.strftime("%Y-%m")
+            key = (tx.member_id, allocated_period, tx.category)
             paid_by_month[key] = paid_by_month.get(key, Decimal("0")) + money(tx.amount)
 
         month_cursor = contribution_start
@@ -708,8 +715,14 @@ def contribution_weekly_paid(member, period, category, week_no):
                 Transaction.status == "Posted").all())
     paid = sum((money(a.amount) for a in allocations), Decimal("0"))
     allocated_ids = {a.transaction_id for a in allocations}
-    legacy = Transaction.query.filter_by(member_id=member.id, category=category, status="Posted").filter(
-        Transaction.transaction_date >= month_start, Transaction.transaction_date <= month_end).all()
+    legacy = (Transaction.query
+        .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
+        .filter(Transaction.member_id == member.id, Transaction.category == category,
+                Transaction.status == "Posted",
+                or_(ContributionPeriod.period == period,
+                    and_(Transaction.period_id.is_(None),
+                         Transaction.transaction_date >= month_start,
+                         Transaction.transaction_date <= month_end))).all())
     for tx in legacy:
         has_alloc = ContributionWeekAllocation.query.filter_by(transaction_id=tx.id).first()
         tx_week = min(4, ((tx.transaction_date.day - 1) // 7) + 1)
@@ -1033,7 +1046,14 @@ def create_app():
             if amt<=0: flash("Amount must be positive.","danger"); return redirect(url_for("contributions"))
             cat=request.form["category"]
             if cat not in ["SHARE","SOCIAL","PENALTY"]: abort(400)
-            period=d.strftime("%Y-%m")
+            # Allocation period drives compliance/reporting; retain actual payment date.
+            period=(request.form.get("period") or d.strftime("%Y-%m")).strip()
+            try:
+                if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period): raise ValueError
+                date.fromisoformat(period + "-01")
+            except ValueError:
+                flash("Enter a valid contribution period in YYYY-MM format.","danger")
+                return redirect(url_for("contributions"))
             cp=ContributionPeriod.query.filter_by(period=period).first()
             if not cp: cp=ContributionPeriod(period=period); db.session.add(cp); db.session.flush()
             ref="CON-"+secrets.token_hex(7).upper()
@@ -1992,12 +2012,15 @@ def create_app():
                 # Sum posted receipts for this member/category/month once. The
                 # monthly amount is spread evenly over four display weeks so a
                 # lump-sum or excess payment clears the month's weekly schedule.
-                month_receipts = Transaction.query.filter_by(
-                    member_id=m.id, category=cat, status="Posted"
-                ).filter(
-                    Transaction.transaction_date >= month_start,
-                    Transaction.transaction_date <= month_end
-                ).all()
+                month_receipts = (Transaction.query
+                    .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
+                    .filter(Transaction.member_id == m.id, Transaction.category == cat,
+                            Transaction.status == "Posted",
+                            or_(ContributionPeriod.period == period,
+                                and_(Transaction.period_id.is_(None),
+                                     Transaction.transaction_date >= month_start,
+                                     Transaction.transaction_date <= month_end)))
+                    .all())
                 monthly_paid = sum((money(tx.amount) for tx in month_receipts), Decimal("0"))
                 weekly_paid = (monthly_paid / Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
                 weekly_base=(minimums[cat]/Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)

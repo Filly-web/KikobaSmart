@@ -24,3 +24,13 @@
 - Loan instalment overdue calculations are unchanged.
 
 Deploy to Render after taking a database backup. Verify a member with SHARE receipts of TZS 80,000+ and SOCIAL receipts of TZS 20,000+ in a month: that month should show no contribution arrears. Verify that the next month is still assessed independently.
+
+## Allocation-month compliance correction
+
+Weekly contribution status and monthly overdue-obligation calculations now use
+`ContributionPeriod.period` as the authoritative month for posted SHARE/SOCIAL
+receipts. The original transaction date remains the cash receipt date and is
+used only for legacy transactions without a contribution period. The manual
+receipt form now saves its `Contribution period` field (YYYY-MM) to
+`Transaction.period_id`, rather than silently deriving the allocation month
+from the payment date.
