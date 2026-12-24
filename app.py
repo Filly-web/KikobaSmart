@@ -1973,31 +1973,65 @@ def create_app():
         for m in members:
             for cat in ["SHARE","SOCIAL"]:
                 week_rows=[]
-                # Sum posted receipts for this member/category/month once. The
-                # monthly amount is spread evenly over four display weeks so a
-                # lump-sum or excess payment clears the month's weekly schedule.
-                month_receipts = Transaction.query.filter_by(
-                    member_id=m.id, category=cat, status="Posted"
+                # The selected contribution period (not the cash posting date)
+                # determines which month receives a contribution.
+                cp = ContributionPeriod.query.filter_by(period=period).first()
+                period_receipts = []
+                if cp:
+                    period_receipts = Transaction.query.filter_by(
+                        member_id=m.id, category=cat, status="Posted", period_id=cp.id
+                    ).all()
+                # Backward compatibility for old records that pre-date period_id.
+                legacy_receipts = Transaction.query.filter_by(
+                    member_id=m.id, category=cat, status="Posted", period_id=None
                 ).filter(
                     Transaction.transaction_date >= month_start,
                     Transaction.transaction_date <= month_end
                 ).all()
-                monthly_paid = sum((money(tx.amount) for tx in month_receipts), Decimal("0"))
-                weekly_paid = (monthly_paid / Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
+                receipt_by_id = {tx.id: tx for tx in period_receipts + legacy_receipts}
+                allocations = ContributionWeekAllocation.query.join(
+                    Transaction, ContributionWeekAllocation.transaction_id == Transaction.id
+                ).filter(
+                    ContributionWeekAllocation.member_id == m.id,
+                    ContributionWeekAllocation.period == period,
+                    ContributionWeekAllocation.category == cat,
+                    Transaction.status == "Posted"
+                ).all()
+                allocated_by_week = {wk: Decimal("0") for wk in range(1,5)}
+                allocated_tx_ids = set()
+                for allocation in allocations:
+                    allocated_by_week[allocation.week_no] += money(allocation.amount)
+                    allocated_tx_ids.add(allocation.transaction_id)
+                if allocated_tx_ids:
+                    allocated_transactions = Transaction.query.filter(
+                        Transaction.id.in_(allocated_tx_ids), Transaction.status == "Posted"
+                    ).all()
+                    for tx in allocated_transactions:
+                        receipt_by_id[tx.id] = tx
+                # Receipts without explicit week allocations are distributed
+                # evenly across the four weekly rows, while retaining their
+                # selected contribution period.
+                unallocated_total = sum(
+                    (money(tx.amount) for tx in receipt_by_id.values()
+                     if tx.id not in allocated_tx_ids), Decimal("0")
+                )
+                monthly_paid = sum((money(tx.amount) for tx in receipt_by_id.values()), Decimal("0"))
+                unallocated_weekly = (unallocated_total / Decimal("4")).quantize(
+                    CENT, rounding=ROUND_HALF_UP
+                )
                 weekly_base=(minimums[cat]/Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
                 for wk in range(1,5):
                     due=(minimums[cat]-(weekly_base*Decimal("3")) if wk==4 else weekly_base) if contribution_active else Decimal("0")
                     due_day=[7,14,21,month_end.day][wk-1]
                     due_date=date(month_start.year,month_start.month,min(due_day,month_end.day))
-                    paid=weekly_paid if contribution_active else Decimal("0")
+                    paid=(allocated_by_week[wk] + unallocated_weekly) if contribution_active else Decimal("0")
                     if m.joined_on and due_date < m.joined_on:
                         due=Decimal("0"); paid=Decimal("0")
                     outstanding=max(Decimal("0"),due-paid)
                     week_rows.append({"week":wk,"paid":paid,"due":due,"outstanding":outstanding,
                         "due_date":due_date,"overdue":contribution_enforced and date.today()>due_date and outstanding>0})
-                total_paid=monthly_paid
                 outstanding=max(Decimal("0"), minimums[cat]-monthly_paid) if contribution_active else Decimal("0")
-                data.append({"member":m,"category":cat,"weeks":week_rows,"required":minimums[cat],"paid":total_paid,"outstanding":outstanding})
+                data.append({"member":m,"category":cat,"weeks":week_rows,"required":minimums[cat],"paid":monthly_paid,"outstanding":outstanding})
         if db.session.new: db.session.commit()
         return render_template("weekly_status.html",period=period,data=data,month_closed=month_closed,contribution_active=contribution_active,november_transition=november_transition,contribution_enforced=contribution_enforced)
 
