@@ -7,7 +7,7 @@ from flask import Flask, render_template, request, redirect, url_for, flash, ses
 from flask_sqlalchemy import SQLAlchemy
 from flask_migrate import Migrate
 from werkzeug.security import generate_password_hash, check_password_hash
-from sqlalchemy import func, and_, inspect, text
+from sqlalchemy import func, and_, or_, inspect, text
 from openpyxl import Workbook, load_workbook
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
@@ -1772,11 +1772,27 @@ def create_app():
             report_type=report_type, selected_member_id=selected_member_id)
 
     def contribution_report_rows(start=None, end=None, member_id=None):
-        q=Transaction.query.filter(Transaction.status=="Posted",Transaction.category.in_(["SHARE","SOCIAL","PENALTY"]))
-        if start: q=q.filter(Transaction.transaction_date>=start)
-        if end: q=q.filter(Transaction.transaction_date<=end)
+        """Return posted contributions scoped by their allocated contribution month.
+
+        The receipt's transaction_date remains the actual payment date.  For
+        reporting, period_id/ContributionPeriod.period is authoritative because
+        it records the month to which the receipt was allocated.  Old records
+        without a period retain the legacy payment-date behavior.
+        """
+        q=(Transaction.query
+            .outerjoin(ContributionPeriod, Transaction.period_id==ContributionPeriod.id)
+            .filter(Transaction.status=="Posted",
+                    Transaction.category.in_(["SHARE","SOCIAL","PENALTY"])))
+        if start:
+            first_period=start.strftime("%Y-%m")
+            q=q.filter(or_(ContributionPeriod.period>=first_period,
+                           and_(Transaction.period_id.is_(None),Transaction.transaction_date>=start)))
+        if end:
+            last_period=end.strftime("%Y-%m")
+            q=q.filter(or_(ContributionPeriod.period<=last_period,
+                           and_(Transaction.period_id.is_(None),Transaction.transaction_date<=end)))
         if member_id: q=q.filter(Transaction.member_id==member_id)
-        return q.order_by(Transaction.transaction_date,Transaction.id).all()
+        return q.order_by(ContributionPeriod.period,Transaction.transaction_date,Transaction.id).all()
 
     @app.route("/contributions/reports/export.xlsx")
     @login_required
@@ -1819,8 +1835,8 @@ def create_app():
             ws.append([no,name,float(v["SHARE"]),float(v["SOCIAL"]),float(v["PENALTY"]),float(sum(v.values()))])
         ws.append(["MEMBER TOTAL" if mid else "GROUP TOTAL","",sum(float(v["SHARE"]) for v in sums.values()),sum(float(v["SOCIAL"]) for v in sums.values()),sum(float(v["PENALTY"]) for v in sums.values()),sum(float(sum(v.values())) for v in sums.values())])
         detail=wb.create_sheet("Transaction Details")
-        detail.append(["Date","Member No","Member Name","Category","Amount (TZS)","Reference","Description"])
-        for x in rows: detail.append([x.transaction_date.isoformat(),x.member.member_no if x.member else "",x.member.full_name if x.member else "",x.category,float(x.amount),x.reference,x.description or ""])
+        detail.append(["Payment Date","Allocated Month","Member No","Member Name","Category","Amount (TZS)","Reference","Description"])
+        for x in rows: detail.append([x.transaction_date.isoformat(),x.period.period if x.period else x.transaction_date.strftime("%Y-%m"),x.member.member_no if x.member else "",x.member.full_name if x.member else "",x.category,float(x.amount),x.reference,x.description or ""])
         if start is None:
             opening_sheet=wb.create_sheet("Opening Contributions")
             opening_sheet.append(["Opening Date","Member No","Member Name","SHARE (TZS)","SOCIAL (TZS)"])
