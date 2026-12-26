@@ -1,0 +1,2 @@
+Kikoba Smart V3.2.39
+Immediate event email delivery + secure queued email worker

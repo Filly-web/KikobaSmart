@@ -343,7 +343,7 @@ def _notification_email(target_type, target_id):
         return None, None
     return setting, setting.email
 
-def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None):
+def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None, immediate=False):
     if user_id or member_id:
         db.session.add(KikobaNotification(recipient_user_id=user_id, recipient_member_id=member_id,
             title=title, body=body, category=category, target_url=target_url))
@@ -371,7 +371,11 @@ def kikoba_notify(title, body, category="General", member_id=None, user_id=None,
             email_body=tpl.body.format_map(values)
     if target_url and os.getenv("APP_BASE_URL"):
         email_body += "\n\nOpen Kikoba Smart: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
-    db.session.add(KikobaEmailDelivery(recipient_email=address, subject=subject, body=email_body, category=category))
+    delivery = KikobaEmailDelivery(recipient_email=address, subject=subject, body=email_body, category=category)
+    db.session.add(delivery)
+    db.session.flush()
+    if immediate:
+        db.session.info.setdefault("kikoba_immediate_email_ids", []).append(delivery.id)
 
 def current_user():
     uid = session.get("user_id")
@@ -911,6 +915,77 @@ def create_app():
     app.config["SQLALCHEMY_TRACK_MODIFICATIONS"]=False
     app.config["SQLALCHEMY_ENGINE_OPTIONS"]={"pool_pre_ping":True}
     db.init_app(app); migrate.init_app(app,db)
+
+    def send_kikoba_delivery_ids(delivery_ids):
+        """Atomically claim and send only the specified Kikoba email outbox rows."""
+        status=kikoba_smtp_status()
+        if not status["active"]:
+            raise RuntimeError("Yahoo SMTP configuration is incomplete: " + ", ".join(status["missing"]))
+        host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587"))
+        username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
+        sender=os.getenv("SMTP_FROM") or username
+        results={"sent":0,"failed":0,"skipped":0}
+        for delivery_id in dict.fromkeys(delivery_ids):
+            # Conditional UPDATE is the claim: concurrent web requests/cron runs
+            # cannot both take the same Queued row.
+            claimed=KikobaEmailDelivery.query.filter_by(id=delivery_id,status="Queued").update(
+                {"status":"Sending"}, synchronize_session=False)
+            db.session.commit()
+            if claimed != 1:
+                results["skipped"] += 1
+                continue
+            item=db.session.get(KikobaEmailDelivery,delivery_id)
+            try:
+                msg=EmailMessage(); msg["Subject"]=item.subject; msg["From"]=sender
+                msg["To"]=item.recipient_email; msg.set_content(item.body)
+                if port == 465:
+                    with smtplib.SMTP_SSL(host,port,timeout=30,context=ssl.create_default_context()) as server:
+                        server.login(username,password); server.send_message(msg)
+                else:
+                    with smtplib.SMTP(host,port,timeout=30) as server:
+                        server.ehlo(); server.starttls(context=ssl.create_default_context()); server.ehlo()
+                        server.login(username,password); server.send_message(msg)
+                item.status="Sent"; item.sent_at=datetime.utcnow(); item.attempts+=1; item.last_error=None
+                results["sent"] += 1
+            except Exception as exc:
+                item.status="Failed"; item.attempts+=1; item.last_error=str(exc)[:2000]
+                results["failed"] += 1
+            db.session.commit()
+        return results
+
+    def deliver_immediate_kikoba_emails():
+        """Send event-triggered messages after their business transaction commits."""
+        ids=db.session.info.pop("kikoba_immediate_email_ids", [])
+        if not ids:
+            return {"sent":0,"failed":0,"skipped":0}
+        try:
+            return send_kikoba_delivery_ids(ids)
+        except Exception:
+            app.logger.exception("Immediate Kikoba email delivery could not start; messages remain queued for the worker")
+            return {"sent":0,"failed":0,"skipped":len(ids)}
+
+    def process_kikoba_email_queue(limit=100):
+        ensure_kikoba_email_templates(); db.session.commit()
+        ids=[row.id for row in KikobaEmailDelivery.query.filter_by(status="Queued")
+             .order_by(KikobaEmailDelivery.created_at).limit(max(1,min(int(limit),100))).all()]
+        return send_kikoba_delivery_ids(ids)
+
+    @app.route("/internal/email-worker", methods=["POST"])
+    def internal_email_worker():
+        configured_token=os.getenv("KIKOBA_EMAIL_WORKER_TOKEN", "")
+        supplied=request.headers.get("Authorization", "")
+        if not configured_token:
+            return {"status":"error","message":"Email worker token is not configured"}, 503
+        if not secrets.compare_digest(supplied, "Bearer " + configured_token):
+            return {"status":"error","message":"Unauthorized"}, 401
+        try:
+            result=process_kikoba_email_queue(100)
+            return {"status":"success", **result}, 200
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Kikoba queued email worker failed")
+            return {"status":"error","message":"Email worker failed; inspect application logs"}, 500
+
     @app.context_processor
     def inject():
         u=current_user()
@@ -1214,12 +1289,12 @@ def create_app():
                     tx=Transaction(reference=ref,member_id=item["member"].id,period_id=cp.id,txn_type="Receipt",category=category,
                         amount=amount,transaction_date=txn_date,description=f"{item['description']} · batch {batch_ref}",created_by=current_user().id)
                     db.session.add(tx); db.session.flush(); created+=1
-                    kikoba_notify("Contribution payment confirmed",f"Your {category} contribution of {fmt(amount)} TZS dated {txn_date.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=item["member"].id,target_url="/contributions/reports",email=True)
+                    kikoba_notify("Contribution payment confirmed",f"Your {category} contribution of {fmt(amount)} TZS dated {txn_date.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=item["member"].id,target_url="/contributions/reports",email=True,immediate=True)
                     allocation=(amount/Decimal(len(weeks))).quantize(CENT,rounding=ROUND_HALF_UP); distributed=Decimal("0")
                     for idx,wk in enumerate(weeks):
                         part=amount-distributed if idx==len(weeks)-1 else allocation; distributed+=part
                         db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=item["member"].id,period=period,category=category,week_no=wk,amount=part))
-            db.session.commit()
+            db.session.commit(); deliver_immediate_kikoba_emails()
             flash(f"Monthly contribution batch {batch_ref} posted successfully: {len(prepared)} members and {created} SHARE/SOCIAL transactions for {period}.","success")
         except Exception as exc:
             db.session.rollback(); flash(f"Monthly contribution upload failed. No rows were posted: {exc}","danger")
@@ -1263,8 +1338,8 @@ def create_app():
                     weeks_json=json.dumps(weeks),reference=ref)
                 db.session.add(pending)
                 for chair in User.query.filter_by(role="Chairman",active=True).all():
-                    kikoba_notify("Contribution awaiting approval",f"{current_user().full_name} submitted {fmt(amt)} TZS ({cat}) for {member.full_name}. Approval is required before it enters the ledger.","Approval",user_id=chair.id,target_url=url_for("contribution_approvals"),email=True)
-                db.session.commit()
+                    kikoba_notify("Contribution awaiting approval",f"{current_user().full_name} submitted {fmt(amt)} TZS ({cat}) for {member.full_name}. Approval is required before it enters the ledger.","Approval",user_id=chair.id,target_url=url_for("contribution_approvals"),email=True,immediate=True)
+                db.session.commit(); deliver_immediate_kikoba_emails()
                 flash("Contribution submitted for Chairman approval. It has not been posted to the financial ledger.","success")
                 return redirect(url_for("contributions"))
             cp=ContributionPeriod.query.filter_by(period=period).first()
@@ -1279,8 +1354,8 @@ def create_app():
                     part=amt-distributed if idx==len(weeks)-1 else allocation
                     distributed+=part
                     db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=member_id,period=period,category=cat,week_no=wk,amount=part))
-            kikoba_notify("Contribution payment confirmed",f"Your {cat} contribution of {fmt(amt)} TZS dated {d.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=member_id,target_url=url_for("contribution_reports"),email=True)
-            db.session.commit(); flash("Contribution posted and allocated to the selected week(s).","success"); return redirect(url_for("contributions"))
+            kikoba_notify("Contribution payment confirmed",f"Your {cat} contribution of {fmt(amt)} TZS dated {d.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=member_id,target_url=url_for("contribution_reports"),email=True,immediate=True)
+            db.session.commit(); flash("Contribution posted and allocated to the selected week(s).","success"); deliver_immediate_kikoba_emails(); return redirect(url_for("contributions"))
         q=Transaction.query.filter(Transaction.category.in_(["SHARE","SOCIAL","PENALTY"])).order_by(Transaction.transaction_date.desc())
         if current_user().role=="Member": q=q.filter_by(member_id=current_user().member_id)
         pending_q=KikobaPendingContribution.query.order_by(KikobaPendingContribution.created_at.desc())
@@ -1307,8 +1382,8 @@ def create_app():
         if action=="reject":
             item.status="Rejected"; item.reviewed_by_user_id=current_user().id; item.reviewed_at=datetime.utcnow()
             item.rejection_reason=request.form.get("reason","").strip()[:500]
-            kikoba_notify("Contribution not approved",f"Your submitted {item.category} contribution of {fmt(item.amount)} TZS was not approved. {item.rejection_reason}","Approval",user_id=item.submitted_by_user_id,email=True)
-            db.session.commit(); flash("Contribution rejected. No financial transaction was created.","success")
+            kikoba_notify("Contribution not approved",f"Your submitted {item.category} contribution of {fmt(item.amount)} TZS was not approved. {item.rejection_reason}","Approval",user_id=item.submitted_by_user_id,email=True,immediate=True)
+            db.session.commit(); deliver_immediate_kikoba_emails(); flash("Contribution rejected. No financial transaction was created.","success")
             return redirect(url_for("contribution_approvals"))
         member=db.session.get(Member,item.member_id)
         if not member or not member.active: abort(409,description="The linked member is no longer active; pending entry cannot be approved.")
@@ -1324,9 +1399,9 @@ def create_app():
                 part=money(item.amount)-distributed if idx==len(weeks)-1 else allocation; distributed+=part
                 db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=item.member_id,period=item.period,category=item.category,week_no=int(wk),amount=part))
         item.status="Approved"; item.reviewed_by_user_id=current_user().id; item.reviewed_at=datetime.utcnow()
-        kikoba_notify("Contribution approved",f"Your {item.category} contribution of {fmt(item.amount)} TZS dated {item.transaction_date.isoformat()} has been approved and posted. Reference: {item.reference}.","Contribution",member_id=item.member_id,target_url=url_for("contribution_reports"),email=True)
-        kikoba_notify("Contribution approved",f"Your submitted contribution for {member.full_name} was approved by the Chairman.","Approval",user_id=item.submitted_by_user_id,email=True)
-        db.session.commit(); flash("Contribution approved and posted to the financial ledger.","success")
+        kikoba_notify("Contribution approved",f"Your {item.category} contribution of {fmt(item.amount)} TZS dated {item.transaction_date.isoformat()} has been approved and posted. Reference: {item.reference}.","Contribution",member_id=item.member_id,target_url=url_for("contribution_reports"),email=True,immediate=True)
+        kikoba_notify("Contribution approved",f"Your submitted contribution for {member.full_name} was approved by the Chairman.","Approval",user_id=item.submitted_by_user_id,email=True,immediate=True)
+        db.session.commit(); deliver_immediate_kikoba_emails(); flash("Contribution approved and posted to the financial ledger.","success")
         return redirect(url_for("contribution_approvals"))
 
     @app.route("/notifications", endpoint="notifications")
@@ -1356,8 +1431,9 @@ def create_app():
     def retry_email(delivery_id):
         item=db.get_or_404(KikobaEmailDelivery,delivery_id)
         if item.status not in {"Failed","Queued"}: abort(409)
-        item.status="Queued"; item.last_error=None; db.session.commit()
-        flash("Email queued for retry. The SMTP worker must be run to deliver it.","success")
+        item.status="Queued"; item.last_error=None; delivery_id=item.id; db.session.commit()
+        result=send_kikoba_delivery_ids([delivery_id])
+        flash("Email retry processed immediately. Check its delivery status in the log.","success" if result["sent"] else "warning")
         return redirect(url_for("notification_email_logs"))
 
     @app.route("/notifications/email-management",methods=["GET","POST"])
@@ -1491,27 +1567,8 @@ def create_app():
 
     @app.cli.command("send-kikoba-emails")
     def send_kikoba_emails():
-        ensure_kikoba_email_templates(); db.session.commit()
-        status=kikoba_smtp_status()
-        if not status["active"]:
-            raise RuntimeError("Yahoo SMTP is INACTIVE. Missing Render environment variables: " + ", ".join(status["missing"]))
-        host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
-        sender=os.getenv("SMTP_FROM") or username
-        pending=KikobaEmailDelivery.query.filter_by(status="Queued").order_by(KikobaEmailDelivery.created_at).limit(100).all()
-        for item in pending:
-            try:
-                msg=EmailMessage(); msg["Subject"]=item.subject; msg["From"]=sender; msg["To"]=item.recipient_email; msg.set_content(item.body)
-                if port == 465:
-                    with smtplib.SMTP_SSL(host,port,timeout=30,context=ssl.create_default_context()) as server:
-                        server.login(username,password); server.send_message(msg)
-                else:
-                    with smtplib.SMTP(host,port,timeout=30) as server:
-                        server.ehlo(); server.starttls(context=ssl.create_default_context()); server.ehlo()
-                        server.login(username,password); server.send_message(msg)
-                item.status="Sent"; item.sent_at=datetime.utcnow(); item.attempts+=1; item.last_error=None
-            except Exception as exc:
-                item.status="Failed"; item.attempts+=1; item.last_error=str(exc)[:2000]
-        db.session.commit(); print(f"Processed {len(pending)} queued email(s).")
+        result=process_kikoba_email_queue(100)
+        print(f"Email worker result: {result['sent']} sent, {result['failed']} failed, {result['skipped']} skipped.")
 
     @app.route("/loans",methods=["GET","POST"])
     @login_required
@@ -1575,8 +1632,8 @@ def create_app():
             paid=apply_repayment(loan,request.form["amount"],d,ref,current_user().id)
             p_out,i_out=loan_outstanding(loan)
             loan.status="Closed" if p_out+i_out==0 else "Active"
-            kikoba_notify("Loan repayment receipt",f"A repayment of {fmt(paid)} TZS for loan {loan.loan_no} was received on {d.isoformat()}. Outstanding principal: {fmt(p_out)} TZS; interest: {fmt(i_out)} TZS.","Loan repayment",member_id=loan.member_id,target_url=url_for("loan_receipt",loan_id=loan.id),email=True)
-            db.session.commit(); flash("Repayment allocated to earliest outstanding instalment: interest first, then principal. Receipt notification queued.","success")
+            kikoba_notify("Loan repayment receipt",f"A repayment of {fmt(paid)} TZS for loan {loan.loan_no} was received on {d.isoformat()}. Outstanding principal: {fmt(p_out)} TZS; interest: {fmt(i_out)} TZS.","Loan repayment",member_id=loan.member_id,target_url=url_for("loan_receipt",loan_id=loan.id),email=True,immediate=True)
+            db.session.commit(); deliver_immediate_kikoba_emails(); flash("Repayment allocated to earliest outstanding instalment: interest first, then principal. Email delivery attempted immediately.","success")
         except Exception as e:
             db.session.rollback(); flash(str(e),"danger")
         return redirect(url_for("loans"))
@@ -2618,8 +2675,8 @@ def create_app():
                 msg=PortalMessage(sender_user_id=u.id,recipient_member_id=None if recipient=="all" else targets[0].id,subject=subject,body=body)
                 db.session.add(msg)
                 for target in targets:
-                    kikoba_notify(subject,body,"Announcement",member_id=target.id,target_url=url_for("notifications"),email=True)
-                db.session.commit(); flash("Announcement published to the selected member(s); email delivery has been queued where an email address is available.","success")
+                    kikoba_notify(subject,body,"Announcement",member_id=target.id,target_url=url_for("notifications"),email=True,immediate=True)
+                db.session.commit(); delivery_result=deliver_immediate_kikoba_emails(); flash("Announcement published. Immediate email delivery attempted for verified, enabled recipients; see Email Delivery Logs for results.","success")
             return redirect(url_for("messages"))
         if u.role=="Member":
             rows=PortalMessage.query.filter((PortalMessage.recipient_member_id==None)|(PortalMessage.recipient_member_id==u.member_id)).order_by(PortalMessage.created_at.desc()).all()

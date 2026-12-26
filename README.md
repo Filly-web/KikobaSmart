@@ -277,3 +277,9 @@ The Contributions & Penalties page now includes a Monthly Batch Contribution Upl
 ## V3.2.38 dashboard and email worker
 
 Leaders default to their own linked member overview; use the dashboard tabs to view another individual or the group. Render Blueprint now defines a five-minute email-worker Cron service. Configure the SMTP secrets on both the web and Cron services, confirm recipient email addresses are verified/enabled and subscribed to the event category, then run `flask --app wsgi.py test-kikoba-email` in the Render Shell to validate Yahoo SMTP authentication and submit a test message. Environment-variable presence alone is not proof of SMTP connectivity. See `DEPLOYMENT_V3_2_38_PERSONAL_DASHBOARD_EMAIL_WORKER.md`.
+
+## V3.2.39 — Immediate email delivery and secure queued worker
+
+Event-driven contribution confirmations, Chairman approval/rejection notices, loan repayment receipts and administrator announcements are now sent immediately after their underlying database transaction commits. They do not wait for cron-job.org. Scheduled reminders and monthly statements remain queued for the worker. The web service exposes a token-protected POST endpoint at `/internal/email-worker`; the existing CLI command and endpoint share one queue processor. Queue rows are conditionally claimed before SMTP submission to prevent concurrent workers from sending the same queued row. See `DEPLOYMENT_V3_2_39_IMMEDIATE_EMAIL_AND_SECURE_WORKER.md` for Render and cron-job.org settings.
+
+This release adds no database tables or migrations and does not alter CETTP tables or financial records. Back up the existing PostgreSQL database before deployment and keep the current `DATABASE_URL`.
