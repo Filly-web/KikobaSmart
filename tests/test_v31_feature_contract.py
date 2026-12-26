@@ -15,14 +15,16 @@ def test_contributions_can_be_allocated_to_multiple_weeks_and_weekly_shortfalls_
     assert 'max(Decimal("0"),due-paid)' in APP
     assert 'ContributionWeekAllocation.query.filter_by' in APP
 
-def test_notification_tool_is_removed_and_portal_messages_remain():
+def test_kikoba_notification_centre_and_portal_messages_are_available():
     assert 'class InAppNotification(db.Model)' not in APP
     assert 'def notifications()' not in APP
     assert 'dispatch_contribution_reminders' not in APP
     assert 'send-contribution-reminders' not in APP
     assert 'class PortalMessage(db.Model)' in APP
     assert 'def messages()' in APP
-    assert 'notifications' not in BASE
+    assert "url_for('notifications')" in BASE
+    assert 'kikoba_notification' in APP
+    assert 'kikoba_email_delivery' in APP
     assert 'messages' in BASE
 
 def test_member_loan_repayment_remains_leader_only():

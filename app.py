@@ -1,4 +1,4 @@
-import os, secrets, csv, io, hashlib, re
+import os, secrets, csv, io, hashlib, re, json, smtplib
 from datetime import datetime, date, timedelta
 from calendar import monthrange
 from decimal import Decimal, ROUND_HALF_UP
@@ -10,12 +10,14 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from sqlalchemy import func, and_, or_, inspect, text
 from openpyxl import Workbook, load_workbook
 from reportlab.lib.pagesizes import A4
+from email.message import EmailMessage
 from reportlab.pdfgen import canvas
 db = SQLAlchemy()
 migrate = Migrate()
 CUT_OFF = date(2026, 10, 31)
 LOAN_SNAPSHOT_DATE = date(2026, 10, 30)
 ROLES = ["Administrator", "Chairman", "Secretary", "Treasurer", "Accountant", "Member"]
+CONTRIBUTION_APPROVAL_ROLES = {"Secretary", "Treasurer", "Accountant"}
 CENT = Decimal("0.01")
 def money(v):
     """Convert Excel/user-entered TZS values safely; blank, dash and comma formatting are supported."""
@@ -242,6 +244,81 @@ class PortalMessage(db.Model):
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
     sender = db.relationship("User")
     recipient_member = db.relationship("Member")
+
+
+# Kikoba-only extension tables. Deliberately no foreign keys to existing/shared tables.
+class KikobaPendingContribution(db.Model):
+    __tablename__ = "kikoba_pending_contribution"
+    id = db.Column(db.Integer, primary_key=True)
+    member_id = db.Column(db.Integer, nullable=False, index=True)
+    submitted_by_user_id = db.Column(db.Integer, nullable=False, index=True)
+    category = db.Column(db.String(40), nullable=False)
+    amount = db.Column(db.Numeric(14,2), nullable=False)
+    transaction_date = db.Column(db.Date, nullable=False)
+    period = db.Column(db.String(7), nullable=False)
+    description = db.Column(db.String(500))
+    weeks_json = db.Column(db.Text, nullable=False, default="[]")
+    reference = db.Column(db.String(80), nullable=False, unique=True)
+    status = db.Column(db.String(20), nullable=False, default="Pending", index=True)
+    reviewed_by_user_id = db.Column(db.Integer)
+    reviewed_at = db.Column(db.DateTime)
+    rejection_reason = db.Column(db.String(500))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    batch_ref = db.Column(db.String(80))
+
+class KikobaNotification(db.Model):
+    __tablename__ = "kikoba_notification"
+    id = db.Column(db.Integer, primary_key=True)
+    recipient_user_id = db.Column(db.Integer, index=True)
+    recipient_member_id = db.Column(db.Integer, index=True)
+    title = db.Column(db.String(180), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    category = db.Column(db.String(50), nullable=False, default="General")
+    target_url = db.Column(db.String(500))
+    is_read = db.Column(db.Boolean, nullable=False, default=False, index=True)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+class KikobaEmailDelivery(db.Model):
+    __tablename__ = "kikoba_email_delivery"
+    id = db.Column(db.Integer, primary_key=True)
+    recipient_email = db.Column(db.String(320), nullable=False, index=True)
+    subject = db.Column(db.String(250), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    category = db.Column(db.String(50), nullable=False, default="General")
+    status = db.Column(db.String(20), nullable=False, default="Queued", index=True)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    last_error = db.Column(db.Text)
+    sent_at = db.Column(db.DateTime)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+
+class KikobaEmailTemplate(db.Model):
+    __tablename__ = "kikoba_email_template"
+    id = db.Column(db.Integer, primary_key=True)
+    template_key = db.Column(db.String(80), unique=True, nullable=False)
+    subject = db.Column(db.String(250), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True):
+    if user_id or member_id:
+        db.session.add(KikobaNotification(recipient_user_id=user_id, recipient_member_id=member_id,
+            title=title, body=body, category=category, target_url=target_url))
+    if email and member_id:
+        member=db.session.get(Member, member_id)
+        if member and member.email:
+            email_body=body
+            if target_url and os.getenv("APP_BASE_URL"):
+                email_body += "\n\nOpen in the secure member portal: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
+            db.session.add(KikobaEmailDelivery(recipient_email=member.email, subject=title, body=email_body, category=category))
+    elif email and user_id:
+        recipient=db.session.get(User, user_id)
+        member=db.session.get(Member, recipient.member_id) if recipient and recipient.member_id else None
+        if member and member.email:
+            email_body=body
+            if target_url and os.getenv("APP_BASE_URL"):
+                email_body += "\n\nOpen the secure Kikoba portal: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
+            db.session.add(KikobaEmailDelivery(recipient_email=member.email, subject=title, body=email_body, category=category))
+
 def current_user():
     uid = session.get("user_id")
     return db.session.get(User, uid) if uid else None
@@ -783,7 +860,12 @@ def create_app():
     @app.context_processor
     def inject():
         u=current_user()
-        return {"user":u,"fmt":fmt,"today":date.today()}
+        unread_count=0
+        if u:
+            unread_count=KikobaNotification.query.filter_by(is_read=False).filter(
+                or_(KikobaNotification.recipient_user_id==u.id,
+                    KikobaNotification.recipient_member_id==u.member_id if u.member_id else False)).count()
+        return {"user":u,"fmt":fmt,"today":date.today(),"notification_unread_count":unread_count}
     @app.route("/")
     def home():
         if not current_user(): return redirect(url_for("login"))
@@ -989,6 +1071,9 @@ def create_app():
     @login_required
     def monthly_contribution_upload():
         if current_user().role == "Member": abort(403)
+        if current_user().role in CONTRIBUTION_APPROVAL_ROLES:
+            flash("Batch uploads are disabled for roles requiring Chairman approval. Use Record contribution; each entry will remain pending until approved.","warning")
+            return redirect(url_for("contributions"))
         uploaded=request.files.get("file")
         if not uploaded or not uploaded.filename:
             flash("Select the completed monthly contribution Excel workbook.","danger"); return redirect(url_for("contributions"))
@@ -1060,6 +1145,7 @@ def create_app():
                     tx=Transaction(reference=ref,member_id=item["member"].id,period_id=cp.id,txn_type="Receipt",category=category,
                         amount=amount,transaction_date=txn_date,description=f"{item['description']} · batch {batch_ref}",created_by=current_user().id)
                     db.session.add(tx); db.session.flush(); created+=1
+                    kikoba_notify("Contribution payment confirmed",f"Your {category} contribution of {fmt(amount)} TZS dated {txn_date.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=item["member"].id,target_url="/contributions/reports",email=True)
                     allocation=(amount/Decimal(len(weeks))).quantize(CENT,rounding=ROUND_HALF_UP); distributed=Decimal("0")
                     for idx,wk in enumerate(weeks):
                         part=amount-distributed if idx==len(weeks)-1 else allocation; distributed+=part
@@ -1095,14 +1181,25 @@ def create_app():
                     raise ValueError
             except ValueError:
                 raise ValueError("Contribution period must be a valid month in YYYY-MM format.")
-            cp=ContributionPeriod.query.filter_by(period=period).first()
-            if not cp: cp=ContributionPeriod(period=period); db.session.add(cp); db.session.flush()
             ref="CON-"+secrets.token_hex(7).upper()
             member_id=int(request.form["member_id"])
-            if not Member.query.filter_by(id=member_id,active=True).first(): raise ValueError("Select an active member.")
+            member=Member.query.filter_by(id=member_id,active=True).first()
+            if not member: raise ValueError("Select an active member.")
             weeks=sorted({int(x) for x in request.form.getlist("weeks") if x in {"1","2","3","4"}})
             if cat in ["SHARE","SOCIAL"] and not weeks: raise ValueError("Select at least one of the four contribution weeks.")
             if cat in ["SHARE","SOCIAL"] and len(weeks)>4: raise ValueError("Select between one and four weeks.")
+            if current_user().role in CONTRIBUTION_APPROVAL_ROLES:
+                pending=KikobaPendingContribution(member_id=member_id,submitted_by_user_id=current_user().id,
+                    category=cat,amount=amt,transaction_date=d,period=period,description=request.form.get("description"),
+                    weeks_json=json.dumps(weeks),reference=ref)
+                db.session.add(pending)
+                for chair in User.query.filter_by(role="Chairman",active=True).all():
+                    kikoba_notify("Contribution awaiting approval",f"{current_user().full_name} submitted {fmt(amt)} TZS ({cat}) for {member.full_name}. Approval is required before it enters the ledger.","Approval",user_id=chair.id,target_url=url_for("contribution_approvals"),email=True)
+                db.session.commit()
+                flash("Contribution submitted for Chairman approval. It has not been posted to the financial ledger.","success")
+                return redirect(url_for("contributions"))
+            cp=ContributionPeriod.query.filter_by(period=period).first()
+            if not cp: cp=ContributionPeriod(period=period); db.session.add(cp); db.session.flush()
             tx=Transaction(reference=ref,member_id=member_id,period_id=cp.id,txn_type="Receipt",
                 category=cat,amount=amt,transaction_date=d,description=request.form.get("description"),created_by=current_user().id)
             db.session.add(tx); db.session.flush()
@@ -1113,10 +1210,176 @@ def create_app():
                     part=amt-distributed if idx==len(weeks)-1 else allocation
                     distributed+=part
                     db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=member_id,period=period,category=cat,week_no=wk,amount=part))
+            kikoba_notify("Contribution payment confirmed",f"Your {cat} contribution of {fmt(amt)} TZS dated {d.isoformat()} has been posted. Reference: {ref}.","Contribution",member_id=member_id,target_url=url_for("contribution_reports"),email=True)
             db.session.commit(); flash("Contribution posted and allocated to the selected week(s).","success"); return redirect(url_for("contributions"))
         q=Transaction.query.filter(Transaction.category.in_(["SHARE","SOCIAL","PENALTY"])).order_by(Transaction.transaction_date.desc())
         if current_user().role=="Member": q=q.filter_by(member_id=current_user().member_id)
-        return render_template("contributions.html",members=Member.query.filter_by(active=True).all(),rows=q.limit(200).all())
+        pending_q=KikobaPendingContribution.query.order_by(KikobaPendingContribution.created_at.desc())
+        if current_user().role in CONTRIBUTION_APPROVAL_ROLES:
+            pending_q=pending_q.filter_by(submitted_by_user_id=current_user().id)
+        elif current_user().role not in {"Chairman","Administrator"}:
+            pending_q=pending_q.filter_by(submitted_by_user_id=current_user().id)
+        return render_template("contributions.html",members=Member.query.filter_by(active=True).all(),rows=q.limit(200).all(),pending_rows=pending_q.limit(100).all(),pending_member_names={m.id:f"{m.member_no} · {m.full_name}" for m in Member.query.all()})
+    @app.route("/contributions/approvals")
+    @roles_required("Chairman")
+    def contribution_approvals():
+        rows=KikobaPendingContribution.query.order_by(KikobaPendingContribution.created_at.desc()).limit(500).all()
+        return render_template("contribution_approvals.html",rows=rows,
+            member_names={m.id:f"{m.member_no} · {m.full_name}" for m in Member.query.all()},
+            user_names={u.id:u.full_name for u in User.query.all()})
+
+    @app.route("/contributions/approvals/<int:pending_id>/<action>",methods=["POST"])
+    @roles_required("Chairman")
+    def review_contribution(pending_id,action):
+        if action not in {"approve","reject"}: abort(404)
+        item=db.get_or_404(KikobaPendingContribution,pending_id)
+        if item.status!="Pending":
+            flash("This contribution has already been reviewed.","warning"); return redirect(url_for("contribution_approvals"))
+        if action=="reject":
+            item.status="Rejected"; item.reviewed_by_user_id=current_user().id; item.reviewed_at=datetime.utcnow()
+            item.rejection_reason=request.form.get("reason","").strip()[:500]
+            kikoba_notify("Contribution not approved",f"Your submitted {item.category} contribution of {fmt(item.amount)} TZS was not approved. {item.rejection_reason}","Approval",user_id=item.submitted_by_user_id,email=True)
+            db.session.commit(); flash("Contribution rejected. No financial transaction was created.","success")
+            return redirect(url_for("contribution_approvals"))
+        member=db.session.get(Member,item.member_id)
+        if not member or not member.active: abort(409,description="The linked member is no longer active; pending entry cannot be approved.")
+        cp=ContributionPeriod.query.filter_by(period=item.period).first()
+        if not cp: cp=ContributionPeriod(period=item.period); db.session.add(cp); db.session.flush()
+        tx=Transaction(reference=item.reference,member_id=item.member_id,period_id=cp.id,txn_type="Receipt",category=item.category,
+            amount=item.amount,transaction_date=item.transaction_date,description=item.description,created_by=item.submitted_by_user_id)
+        db.session.add(tx); db.session.flush()
+        weeks=json.loads(item.weeks_json or "[]")
+        if item.category in ["SHARE","SOCIAL"] and weeks:
+            allocation=(money(item.amount)/Decimal(len(weeks))).quantize(CENT,rounding=ROUND_HALF_UP); distributed=Decimal("0")
+            for idx,wk in enumerate(weeks):
+                part=money(item.amount)-distributed if idx==len(weeks)-1 else allocation; distributed+=part
+                db.session.add(ContributionWeekAllocation(transaction_id=tx.id,member_id=item.member_id,period=item.period,category=item.category,week_no=int(wk),amount=part))
+        item.status="Approved"; item.reviewed_by_user_id=current_user().id; item.reviewed_at=datetime.utcnow()
+        kikoba_notify("Contribution approved",f"Your {item.category} contribution of {fmt(item.amount)} TZS dated {item.transaction_date.isoformat()} has been approved and posted. Reference: {item.reference}.","Contribution",member_id=item.member_id,target_url=url_for("contribution_reports"),email=True)
+        kikoba_notify("Contribution approved",f"Your submitted contribution for {member.full_name} was approved by the Chairman.","Approval",user_id=item.submitted_by_user_id,email=True)
+        db.session.commit(); flash("Contribution approved and posted to the financial ledger.","success")
+        return redirect(url_for("contribution_approvals"))
+
+    @app.route("/notifications", endpoint="notifications")
+    @login_required
+    def notification_centre():
+        u=current_user(); q=KikobaNotification.query.filter(or_(KikobaNotification.recipient_user_id==u.id,
+            KikobaNotification.recipient_member_id==u.member_id if u.member_id else False))
+        rows=q.order_by(KikobaNotification.created_at.desc()).limit(300).all()
+        return render_template("notifications.html",rows=rows)
+
+    @app.route("/notifications/<int:notification_id>/read",methods=["POST"])
+    @login_required
+    def notification_read(notification_id):
+        u=current_user(); item=db.get_or_404(KikobaNotification,notification_id)
+        if item.recipient_user_id!=u.id and (not u.member_id or item.recipient_member_id!=u.member_id): abort(403)
+        item.is_read=True; db.session.commit()
+        return redirect(item.target_url or url_for("notifications"))
+
+    @app.route("/notifications/email-logs")
+    @roles_required("Administrator","Chairman")
+    def notification_email_logs():
+        rows=KikobaEmailDelivery.query.order_by(KikobaEmailDelivery.created_at.desc()).limit(500).all()
+        return render_template("email_logs.html",rows=rows)
+
+    @app.route("/notifications/email-logs/<int:delivery_id>/retry",methods=["POST"])
+    @roles_required("Administrator","Chairman")
+    def retry_email(delivery_id):
+        item=db.get_or_404(KikobaEmailDelivery,delivery_id)
+        if item.status not in {"Failed","Queued"}: abort(409)
+        item.status="Queued"; item.last_error=None; db.session.commit()
+        flash("Email queued for retry. The SMTP worker must be run to deliver it.","success")
+        return redirect(url_for("notification_email_logs"))
+
+    @app.route("/notifications/email-templates",methods=["GET","POST"])
+    @roles_required("Administrator")
+    def notification_email_templates():
+        if request.method=="POST":
+            key=request.form.get("template_key","").strip().lower().replace(" ","_")[:80]
+            subject=request.form.get("subject","").strip()[:250]; body=request.form.get("body","").strip()
+            if not key or not subject or not body:
+                flash("Template key, subject and message body are required.","danger")
+            else:
+                item=KikobaEmailTemplate.query.filter_by(template_key=key).first()
+                if not item: item=KikobaEmailTemplate(template_key=key,subject=subject,body=body); db.session.add(item)
+                else: item.subject=subject; item.body=body
+                db.session.commit(); flash("Email template saved.","success")
+            return redirect(url_for("notification_email_templates"))
+        return render_template("email_templates.html",rows=KikobaEmailTemplate.query.order_by(KikobaEmailTemplate.template_key).all())
+
+    @app.cli.command("queue-kikoba-reminders")
+    def queue_kikoba_reminders():
+        """Queue due-date reminders; schedule this command daily on Render."""
+        today=date.today(); queued=0
+        for inst in LoanInstallment.query.filter(LoanInstallment.due_date.in_([today+timedelta(days=3),today+timedelta(days=1),today])).all():
+            loan=db.session.get(Loan,inst.loan_id)
+            if not loan: continue
+            if (money(inst.principal_due)-money(inst.principal_paid))+(money(inst.interest_due)-money(inst.interest_paid))<=0: continue
+            days=(inst.due_date-today).days
+            label="due today" if days==0 else f"due in {days} day(s)"
+            title=f"Loan repayment reminder — {label}"
+            body=f"Your instalment {inst.installment_no} for loan {loan.loan_no} is {label} ({inst.due_date.isoformat()}). Principal due: {fmt(money(inst.principal_due)-money(inst.principal_paid))} TZS; interest due: {fmt(money(inst.interest_due)-money(inst.interest_paid))} TZS."
+            already=KikobaNotification.query.filter_by(recipient_member_id=loan.member_id,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first()
+            if not already:
+                kikoba_notify(title,body,"Loan reminder",member_id=loan.member_id,target_url="/loans",email=True); queued+=1
+        # Overdue loan instalments are reported once per member per day.
+        overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).all()
+        by_member={}
+        for inst in overdue:
+            outstanding=(money(inst.principal_due)-money(inst.principal_paid))+(money(inst.interest_due)-money(inst.interest_paid))
+            if outstanding<=0: continue
+            loan=db.session.get(Loan,inst.loan_id)
+            if loan: by_member.setdefault(loan.member_id,[]).append((loan,inst,outstanding))
+        for mid,items in by_member.items():
+            title="Overdue loan repayment reminder"
+            if KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first(): continue
+            total=sum((x[2] for x in items),Decimal("0"))
+            kikoba_notify(title,f"You have overdue loan instalments totalling {fmt(total)} TZS. Please contact the group treasurer to arrange payment.","Overdue reminder",member_id=mid,target_url="/overdues",email=True); queued+=1
+        overdue_rows=overdue_obligations(today)
+        overdue_by_member={}
+        for row in overdue_rows:
+            if row["kind"] in {"SHARE","SOCIAL"}:
+                overdue_by_member.setdefault(row["member"].id,[]).append(row)
+        for mid,items in overdue_by_member.items():
+            title="Overdue contribution reminder"
+            if KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first(): continue
+            total=sum((x["outstanding"] for x in items),Decimal("0"))
+            kikoba_notify(title,f"Your outstanding SHARE/SOCIAL contribution obligations total {fmt(total)} TZS. Please make payment or contact the group leadership.","Overdue contribution",member_id=mid,target_url="/overdues",email=True); queued+=1
+        # On the first day of each month, notify each member that the prior-month
+        # statement is available through their authenticated portal session.
+        if today.day==1:
+            previous=(today.replace(day=1)-timedelta(days=1)); first=previous.replace(day=1)
+            for member in Member.query.filter_by(active=True).all():
+                title=f"Monthly contribution statement — {previous.strftime('%B %Y')}"
+                if KikobaNotification.query.filter_by(recipient_member_id=member.id,title=title).first(): continue
+                kikoba_notify(title,f"Your contribution statement for {previous.strftime('%B %Y')} is available in the portal. Sign in to view or print your PDF statement.","Monthly statement",member_id=member.id,
+                    target_url=f"/contributions/reports/export.pdf?start={first.isoformat()}&end={previous.isoformat()}",email=True); queued+=1
+            admin_title=f"Consolidated contribution report — {previous.strftime('%B %Y')}"
+            admin_body=f"The consolidated group contribution report for {previous.strftime('%B %Y')} is ready. Sign in to the Kikoba Smart administrator portal to review and export the report."
+            for admin_user in User.query.filter(User.role.in_(["Administrator","Chairman"]),User.active.is_(True)).all():
+                if admin_user.member_id:
+                    kikoba_notify(admin_title,admin_body,"Administrator report",user_id=admin_user.id,
+                        target_url="/contributions/reports?report_type=group",email=True); queued+=1
+        db.session.commit(); print(f"Queued {queued} reminder/statement/report notification(s).")
+
+    @app.cli.command("send-kikoba-emails")
+    def send_kikoba_emails():
+        host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
+        sender=os.getenv("SMTP_FROM") or username
+        if not host or not sender: raise RuntimeError("Configure SMTP_HOST and SMTP_FROM (plus SMTP credentials where required).")
+        pending=KikobaEmailDelivery.query.filter_by(status="Queued").order_by(KikobaEmailDelivery.created_at).limit(100).all()
+        for item in pending:
+            try:
+                msg=EmailMessage(); msg["Subject"]=item.subject; msg["From"]=sender; msg["To"]=item.recipient_email; msg.set_content(item.body)
+                with smtplib.SMTP(host,port,timeout=30) as server:
+                    server.starttls()
+                    if username and password: server.login(username,password)
+                    server.send_message(msg)
+                item.status="Sent"; item.sent_at=datetime.utcnow(); item.attempts+=1; item.last_error=None
+            except Exception as exc:
+                item.status="Failed"; item.attempts+=1; item.last_error=str(exc)[:2000]
+        db.session.commit(); print(f"Processed {len(pending)} queued email(s).")
+
     @app.route("/loans",methods=["GET","POST"])
     @login_required
     def loans():
@@ -1176,10 +1439,11 @@ def create_app():
             d=date.fromisoformat(request.form["transaction_date"])
             if d<date(2026,11,1): raise ValueError("For repayments dated on or before 30 October 2026, include the cumulative amount in the Outstanding Loans opening upload. New repayments can be posted from 1 November 2026 onward.")
             ref="REP-"+secrets.token_hex(6).upper()
-            apply_repayment(loan,request.form["amount"],d,ref,current_user().id)
+            paid=apply_repayment(loan,request.form["amount"],d,ref,current_user().id)
             p_out,i_out=loan_outstanding(loan)
             loan.status="Closed" if p_out+i_out==0 else "Active"
-            db.session.commit(); flash("Repayment allocated to earliest outstanding instalment: interest first, then principal.","success")
+            kikoba_notify("Loan repayment receipt",f"A repayment of {fmt(paid)} TZS for loan {loan.loan_no} was received on {d.isoformat()}. Outstanding principal: {fmt(p_out)} TZS; interest: {fmt(i_out)} TZS.","Loan repayment",member_id=loan.member_id,target_url=url_for("loan_receipt",loan_id=loan.id),email=True)
+            db.session.commit(); flash("Repayment allocated to earliest outstanding instalment: interest first, then principal. Receipt notification queued.","success")
         except Exception as e:
             db.session.rollback(); flash(str(e),"danger")
         return redirect(url_for("loans"))
@@ -2184,8 +2448,10 @@ def create_app():
             else:
                 targets=Member.query.filter_by(active=True).all() if recipient=="all" else [db.get_or_404(Member,int(recipient))]
                 msg=PortalMessage(sender_user_id=u.id,recipient_member_id=None if recipient=="all" else targets[0].id,subject=subject,body=body)
-                db.session.add(msg); db.session.flush()
-                db.session.commit(); flash("Message sent successfully.","success")
+                db.session.add(msg)
+                for target in targets:
+                    kikoba_notify(subject,body,"Announcement",member_id=target.id,target_url=url_for("notifications"),email=True)
+                db.session.commit(); flash("Announcement published to the selected member(s); email delivery has been queued where an email address is available.","success")
             return redirect(url_for("messages"))
         if u.role=="Member":
             rows=PortalMessage.query.filter((PortalMessage.recipient_member_id==None)|(PortalMessage.recipient_member_id==u.member_id)).order_by(PortalMessage.created_at.desc()).all()
@@ -2779,6 +3045,14 @@ def create_app():
                 db.session.rollback()
                 flash(f"Reset blocked or failed safely. The transaction was rolled back; no partial reset was committed. Details: {e}", "danger")
         return render_template("reset_data.html")
+
+    @app.cli.command("init-kikoba-notifications")
+    def init_kikoba_notifications():
+        """Create only new Kikoba-owned approval/notification tables; never alter shared tables."""
+        tables=[KikobaPendingContribution.__table__,KikobaNotification.__table__,
+            KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__]
+        db.metadata.create_all(bind=db.engine,tables=tables,checkfirst=True)
+        print("Created/verified only Kikoba pending-contribution and notification tables.")
 
     @app.cli.command("init-db")
     def init_db():
