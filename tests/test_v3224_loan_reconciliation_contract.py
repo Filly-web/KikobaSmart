@@ -23,5 +23,5 @@ def test_repair_uses_posted_ledger_and_blocks_unmapped_rows():
 
 def test_diagnostic_is_linked_in_admin_navigation():
     assert "url_for('loan_reconciliation')" in BASE
-    assert "Repair schedule" in TEMPLATE
-    assert "The diagnostic does not change data" in TEMPLATE
+    assert "Repair schedule" not in TEMPLATE
+    assert "This page is diagnostic only" in TEMPLATE

@@ -411,21 +411,24 @@ def overdue_obligations(as_at=None, member_id=None):
     contribution_start = date(2026, 11, 1)
     if as_at >= contribution_start and members:
         member_ids = [m.id for m in members]
-        # Allocated contribution period is authoritative; payment date is only
-        # the fallback for legacy receipts that have no period_id.
         contribution_transactions = (Transaction.query
             .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
-            .filter(Transaction.member_id.in_(member_ids),
-                    Transaction.category.in_(["SHARE", "SOCIAL"]),
-                    Transaction.status == "Posted",
-                    or_(and_(ContributionPeriod.period >= contribution_start.strftime("%Y-%m"),
-                             ContributionPeriod.period <= as_at.strftime("%Y-%m")),
-                        and_(Transaction.period_id.is_(None),
-                             Transaction.transaction_date >= contribution_start,
-                             Transaction.transaction_date <= as_at)))
-            .all())
+            .filter(
+                Transaction.member_id.in_(member_ids),
+                Transaction.category.in_(["SHARE", "SOCIAL"]),
+                Transaction.status == "Posted",
+                or_(
+                    and_(ContributionPeriod.period >= contribution_start.strftime("%Y-%m"),
+                         ContributionPeriod.period <= as_at.strftime("%Y-%m")),
+                    and_(Transaction.period_id.is_(None),
+                         Transaction.transaction_date >= contribution_start,
+                         Transaction.transaction_date <= as_at),
+                ),
+            ).all())
         paid_by_month = {}
         for tx in contribution_transactions:
+            # Allocation month is authoritative; payment date is only the
+            # fallback for legacy transactions that have no allocated period.
             allocated_period = tx.period.period if tx.period else tx.transaction_date.strftime("%Y-%m")
             key = (tx.member_id, allocated_period, tx.category)
             paid_by_month[key] = paid_by_month.get(key, Decimal("0")) + money(tx.amount)
@@ -715,14 +718,8 @@ def contribution_weekly_paid(member, period, category, week_no):
                 Transaction.status == "Posted").all())
     paid = sum((money(a.amount) for a in allocations), Decimal("0"))
     allocated_ids = {a.transaction_id for a in allocations}
-    legacy = (Transaction.query
-        .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
-        .filter(Transaction.member_id == member.id, Transaction.category == category,
-                Transaction.status == "Posted",
-                or_(ContributionPeriod.period == period,
-                    and_(Transaction.period_id.is_(None),
-                         Transaction.transaction_date >= month_start,
-                         Transaction.transaction_date <= month_end))).all())
+    legacy = Transaction.query.filter_by(member_id=member.id, category=category, status="Posted").filter(
+        Transaction.transaction_date >= month_start, Transaction.transaction_date <= month_end).all()
     for tx in legacy:
         has_alloc = ContributionWeekAllocation.query.filter_by(transaction_id=tx.id).first()
         tx_week = min(4, ((tx.transaction_date.day - 1) // 7) + 1)
@@ -1046,14 +1043,16 @@ def create_app():
             if amt<=0: flash("Amount must be positive.","danger"); return redirect(url_for("contributions"))
             cat=request.form["category"]
             if cat not in ["SHARE","SOCIAL","PENALTY"]: abort(400)
-            # Allocation period drives compliance/reporting; retain actual payment date.
+            # The payment date records when cash was received. The separately
+            # selected contribution period determines the month credited for
+            # contribution reports and weekly-obligation calculations.
             period=(request.form.get("period") or d.strftime("%Y-%m")).strip()
             try:
-                if not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", period): raise ValueError
-                date.fromisoformat(period + "-01")
+                period_start=datetime.strptime(period, "%Y-%m").date().replace(day=1)
+                if period_start.strftime("%Y-%m") != period:
+                    raise ValueError
             except ValueError:
-                flash("Enter a valid contribution period in YYYY-MM format.","danger")
-                return redirect(url_for("contributions"))
+                raise ValueError("Contribution period must be a valid month in YYYY-MM format.")
             cp=ContributionPeriod.query.filter_by(period=period).first()
             if not cp: cp=ContributionPeriod(period=period); db.session.add(cp); db.session.flush()
             ref="CON-"+secrets.token_hex(7).upper()
@@ -2014,13 +2013,17 @@ def create_app():
                 # lump-sum or excess payment clears the month's weekly schedule.
                 month_receipts = (Transaction.query
                     .outerjoin(ContributionPeriod, Transaction.period_id == ContributionPeriod.id)
-                    .filter(Transaction.member_id == m.id, Transaction.category == cat,
-                            Transaction.status == "Posted",
-                            or_(ContributionPeriod.period == period,
-                                and_(Transaction.period_id.is_(None),
-                                     Transaction.transaction_date >= month_start,
-                                     Transaction.transaction_date <= month_end)))
-                    .all())
+                    .filter(
+                        Transaction.member_id == m.id,
+                        Transaction.category == cat,
+                        Transaction.status == "Posted",
+                        or_(
+                            ContributionPeriod.period == period,
+                            and_(Transaction.period_id.is_(None),
+                                 Transaction.transaction_date >= month_start,
+                                 Transaction.transaction_date <= month_end),
+                        ),
+                    ).all())
                 monthly_paid = sum((money(tx.amount) for tx in month_receipts), Decimal("0"))
                 weekly_paid = (monthly_paid / Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
                 weekly_base=(minimums[cat]/Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
@@ -2183,15 +2186,33 @@ def create_app():
         vals.setdefault("grace_days","0"); vals.setdefault("deadline_day","30")
         vals.setdefault("minimum_effective_month","2026-11")
         return render_template("settings.html",vals=vals)
-    def loan_reconciliation_rows():
-        """Compare loan schedule paid totals with surviving posted repayment rows."""
+    def loan_reconciliation_rows(as_at=None):
+        """Read-only comparison of every loan's schedule and linked loan ledger.
+
+        Includes opening/imported and newly issued loans, even when no repayment
+        exists or no discrepancy is found. Reversal rows reduce their matching
+        ledger category and are included in the overall and instalment totals.
+        """
+        as_at = as_at or date.today()
         output=[]
         for loan in Loan.query.order_by(Loan.loan_no).all():
-            posted=(Transaction.query.filter_by(loan_id=loan.id, status="Posted")
-                .filter(Transaction.category.in_(["LOAN_PRINCIPAL","LOAN_INTEREST"])).all())
+            linked=(Transaction.query.filter(Transaction.loan_id==loan.id,
+                Transaction.transaction_date<=as_at,
+                Transaction.category.in_(["LOAN_DISBURSEMENT","LOAN_PRINCIPAL","LOAN_INTEREST"]),
+                Transaction.status.in_(["Posted","Reversal"])).all())
             ledger={}
             unassigned=[]
-            for txn in posted:
+            disbursement=Decimal("0.00")
+            ledger_principal_paid=Decimal("0.00")
+            ledger_interest_paid=Decimal("0.00")
+            for txn in linked:
+                sign=Decimal("-1.00") if txn.status=="Reversal" else Decimal("1.00")
+                amount=money(txn.amount)*sign
+                if txn.category=="LOAN_DISBURSEMENT":
+                    disbursement += amount
+                    continue
+                if txn.category=="LOAN_PRINCIPAL": ledger_principal_paid += amount
+                else: ledger_interest_paid += amount
                 m=re.search(r"instalment\s+(\d+)", txn.description or "", re.I)
                 if not m:
                     m=re.search(r"-(?:I|P)-(\d{3})$", txn.reference or "", re.I)
@@ -2199,7 +2220,7 @@ def create_app():
                     unassigned.append(txn.reference)
                     continue
                 no=int(m.group(1)); bucket=ledger.setdefault(no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
-                bucket["principal" if txn.category=="LOAN_PRINCIPAL" else "interest"] += money(txn.amount)
+                bucket["principal" if txn.category=="LOAN_PRINCIPAL" else "interest"] += amount
             differences=[]
             for inst in loan.schedules:
                 expected=ledger.get(inst.installment_no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
@@ -2207,17 +2228,28 @@ def create_app():
                 if current_p != expected["principal"] or current_i != expected["interest"]:
                     differences.append({"no":inst.installment_no,"current_p":current_p,"ledger_p":expected["principal"],
                         "current_i":current_i,"ledger_i":expected["interest"]})
-            if differences or unassigned:
-                output.append({"loan":loan,"differences":differences,"unassigned":unassigned,
-                    "posted_count":len(posted),"ledger_p":sum((v["principal"] for v in ledger.values()),Decimal("0.00")),
-                    "ledger_i":sum((v["interest"] for v in ledger.values()),Decimal("0.00"))})
+            schedule_p,schedule_i=loan_outstanding(loan)
+            ledger_outstanding=max(disbursement-ledger_principal_paid,Decimal("0.00"))
+            schedule_paid=money(loan.principal)-schedule_p
+            flags=[]
+            if disbursement != money(loan.principal): flags.append("disbursement_mismatch")
+            if ledger_outstanding != schedule_p: flags.append("outstanding_principal_mismatch")
+            if differences: flags.append("instalment_allocation_mismatch")
+            if unassigned: flags.append("unassigned_repayment")
+            output.append({"loan":loan,"differences":differences,"unassigned":unassigned,
+                "posted_count":len(linked),"ledger_p":ledger_principal_paid,"ledger_i":ledger_interest_paid,
+                "disbursement":disbursement,"schedule_principal":schedule_p,
+                "ledger_outstanding":ledger_outstanding,"schedule_interest":schedule_i,
+                "flags":flags,"status":"REVIEW" if flags else "OK",
+                "schedule_paid":schedule_paid})
         return output
 
     @app.route("/admin/loan-reconciliation")
     @roles_required("Administrator")
     def loan_reconciliation():
-        return render_template("loan_reconciliation.html", rows=loan_reconciliation_rows(),
-            mkoba=mkoba_balance_components(date.today()), as_at=date.today())
+        as_at=date.today()
+        return render_template("loan_reconciliation.html", rows=loan_reconciliation_rows(as_at),
+            mkoba=mkoba_balance_components(as_at), as_at=as_at)
 
     @app.route("/admin/loan-reconciliation/<int:loan_id>/repair", methods=["POST"])
     @roles_required("Administrator")
