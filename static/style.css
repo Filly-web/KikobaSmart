@@ -76,3 +76,48 @@ html[data-theme="dark"] .theme-toggle{background:var(--ks-soft);border-color:var
 
 html[data-theme="dark"] .login-card h3{color:#B7E3C8}
 html[data-theme="dark"] .login-card .text-muted,html[data-theme="dark"] .login-card .small{color:#A5B8AC!important}
+
+
+/* V3.2.41 – approved Royal Blue financial-services palette */
+:root{
+ --ks-primary:#1D4ED8;--ks-primary-hover:#1E40AF;--ks-navy:#0F172A;
+ --ks-ink:#0F172A;--ks-muted:#64748B;--ks-bg:#F1F5F9;--ks-surface:#FFFFFF;
+ --ks-line:#E2E8F0;--ks-soft:#DBEAFE;--ks-success:#059669;
+ --ks-warning:#B45309;--ks-danger:#DC2626;
+ --ks-shadow:0 8px 26px rgba(15,23,42,.07);
+}
+html{color-scheme:light}body,.main-area{background:var(--ks-bg);color:var(--ks-ink)}
+.sidebar{background:var(--ks-navy);color:#E2E8F0}
+.brand small{color:#CBD5E1}.brand-icon{background:linear-gradient(145deg,#1D4ED8,#0F172A);color:#fff}
+.side-caption{color:#94A3B8}.side-link{color:#CBD5E1}.side-link:hover,.side-link:focus{background:#FFFFFF18;color:#fff}
+.nav-count{background:#1D4ED8;color:#fff}
+.top-header{background:#fff;border-color:var(--ks-line)}.top-header strong,.page-title,.panel h5{color:var(--ks-navy)}
+.top-kicker,.eyebrow{color:#64748B}.metric-card,.panel,.login-card{background:#fff;border-color:var(--ks-line);box-shadow:var(--ks-shadow)}
+.metric-value{color:var(--ks-navy)}
+.btn-primary{background:var(--ks-primary);border-color:var(--ks-primary);color:#fff}
+.btn-primary:hover,.btn-primary:focus{background:var(--ks-primary-hover);border-color:var(--ks-primary-hover);color:#fff}
+.form-control:focus,.form-select:focus{border-color:var(--ks-primary);box-shadow:0 0 0 .2rem rgba(29,78,216,.16)}
+.quick-grid a{background:#EFF6FF;border-color:#DBEAFE;color:var(--ks-primary)}.quick-grid a:hover{background:#DBEAFE}
+.note{background:#EFF6FF;border-left-color:var(--ks-primary);color:var(--ks-navy)}
+.theme-toggle{color:var(--ks-primary);border-color:var(--ks-line)}
+.menu-toggle{background:#EFF6FF;color:var(--ks-primary)}
+.mobile-bottom-nav{background:#fff;border-color:var(--ks-line)}
+.mobile-nav-item:focus,.mobile-nav-item:hover{color:var(--ks-primary)}
+.mobile-nav-item[aria-current="page"]{color:var(--ks-primary)}
+.status-approved{background:#D1FAE5;color:#065F46}.status-pending{background:#FEF3C7;color:#92400E}
+.status-rejected{background:#FEE2E2;color:#991B1B}
+.status-error,.status-failed{background:#FEE2E2;color:#991B1B}
+.status-success{background:#D1FAE5;color:#065F46}
+.login-card h3{color:var(--ks-navy)}.brand-mark{background:linear-gradient(145deg,#1D4ED8,#0F172A)}
+.online-dot{background:var(--ks-success)}.admin-danger{color:#FCA5A5!important}
+html[data-theme="dark"]{color-scheme:dark;--ks-ink:#E2E8F0;--ks-navy:#F8FAFC;--ks-muted:#94A3B8;--ks-bg:#0B1220;--ks-surface:#111C2E;--ks-line:#26364D;--ks-soft:#172B4D;--ks-shadow:0 8px 26px rgba(0,0,0,.22)}
+html[data-theme="dark"] body,html[data-theme="dark"] .main-area{background:var(--ks-bg);color:var(--ks-ink)}
+html[data-theme="dark"] .sidebar{background:#080F1D}
+html[data-theme="dark"] .top-header,html[data-theme="dark"] .metric-card,html[data-theme="dark"] .panel,html[data-theme="dark"] .login-card,html[data-theme="dark"] .mobile-bottom-nav{background:var(--ks-surface);border-color:var(--ks-line);color:var(--ks-ink)}
+html[data-theme="dark"] .top-header strong,html[data-theme="dark"] .page-title,html[data-theme="dark"] .panel h5,html[data-theme="dark"] .table,html[data-theme="dark"] .metric-value{color:var(--ks-ink)}
+html[data-theme="dark"] .table{--bs-table-color:var(--ks-ink);--bs-table-bg:transparent;--bs-table-border-color:var(--ks-line)}
+html[data-theme="dark"] .table thead th{background:#17263B;color:#CBD5E1}
+html[data-theme="dark"] .form-control,html[data-theme="dark"] .form-select{background-color:#17263B;color:var(--ks-ink);border-color:var(--ks-line)}
+html[data-theme="dark"] .quick-grid a,html[data-theme="dark"] .note{background:#172B4D;border-color:var(--ks-line);color:#DBEAFE}
+html[data-theme="dark"] .theme-toggle{background:#172B4D;border-color:var(--ks-line);color:#93C5FD}
+html[data-theme="dark"] .login-card h3{color:#BFDBFE}

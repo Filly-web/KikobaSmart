@@ -25,3 +25,17 @@ def test_root_scoped_service_worker_route_is_additive():
     app = (ROOT / "app.py").read_text()
     assert '@app.route("/service-worker.js", methods=["GET"])' in app
     assert 'response.headers["Service-Worker-Allowed"] = "/"' in app
+
+
+def test_royal_blue_palette_and_pwa_branding():
+    css = (ROOT / "static" / "style.css").read_text()
+    base = (ROOT / "templates" / "base.html").read_text()
+    manifest = (ROOT / "static" / "manifest.webmanifest").read_text()
+    assert "--ks-primary:#1D4ED8" in css
+    assert "--ks-navy:#0F172A" in css
+    assert "--ks-bg:#F1F5F9" in css
+    assert "--ks-success:#059669" in css
+    assert "--ks-warning:#B45309" in css
+    assert "--ks-danger:#DC2626" in css
+    assert 'content="#1D4ED8"' in base
+    assert '"theme_color": "#1D4ED8"' in manifest

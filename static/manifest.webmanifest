@@ -5,8 +5,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#F4F7F5",
-  "theme_color": "#126B48",
+  "background_color": "#F1F5F9",
+  "theme_color": "#1D4ED8",
   "icons": [
     {
       "src": "/static/icons/kikoba-192.png",
