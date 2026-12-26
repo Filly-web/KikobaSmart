@@ -616,8 +616,50 @@ def mkoba_cashflow(as_at):
     return {"opening": opening, "inflows": inflows, "outflows": outflows,
             "closing": opening + inflows - outflows}
 
+def _reversal_original_reference(txn):
+    """Return the original reference recorded in a legacy reversal description."""
+    match = re.match(r"^Reversal of\s+(.+?)\s*$", txn.description or "", re.I)
+    return match.group(1) if match else None
+
+def _reversal_already_reflected(txn):
+    """Whether a reversal's effect is already represented by the original row status.
+
+    Older reversal records can retain both an original row marked Reversed and a
+    separate Reversal row. In that paired shape, subtracting the Reversal again
+    double-counts the cancellation. If the original is still Posted, the separate
+    reversal remains the only cancellation and must continue to count negatively.
+    Unmatched legacy reversal rows retain the historic negative treatment.
+    """
+    if txn.status != "Reversal":
+        return False
+    original_ref = _reversal_original_reference(txn)
+    if not original_ref:
+        return False
+    original = Transaction.query.filter_by(reference=original_ref).first()
+    return bool(original and original.status == "Reversed")
+
+def _effective_ledger_amount(txn):
+    """Signed financial-ledger amount, avoiding paired/double-counted reversals."""
+    if txn.status == "Posted":
+        return money(txn.amount)
+    if txn.status == "Reversal":
+        return Decimal("0.00") if _reversal_already_reflected(txn) else -money(txn.amount)
+    return Decimal("0.00")
+
+def _transaction_installment_no(txn):
+    """Resolve an installment from a repayment or its legacy reversal reference."""
+    match = re.search(r"instalment\s+(\d+)", txn.description or "", re.I)
+    if match:
+        return int(match.group(1))
+    match = re.search(r"-(?:I|P)-(\d{3})$", txn.reference or "", re.I)
+    if match:
+        return int(match.group(1))
+    original_ref = _reversal_original_reference(txn) if txn.status == "Reversal" else None
+    match = re.search(r"-(?:I|P)-(\d{3})$", original_ref or "", re.I)
+    return int(match.group(1)) if match else None
+
 def _net_posted_category(category, as_at, after_date=None, member_id=None):
-    """Net a category: posted receipts count positively and reversals negatively."""
+    """Net posted categories without applying paired legacy reversals twice."""
     q = Transaction.query.filter(Transaction.category == category,
         Transaction.transaction_date <= as_at,
         Transaction.status.in_(["Posted", "Reversal"]))
@@ -627,7 +669,7 @@ def _net_posted_category(category, as_at, after_date=None, member_id=None):
         q = q.filter(Transaction.member_id == member_id)
     total = Decimal("0")
     for txn in q.all():
-        total += money(txn.amount) if txn.status == "Posted" else -money(txn.amount)
+        total += _effective_ledger_amount(txn)
     return total
 
 def mkoba_balance_components(as_at, member_id=None):
@@ -2202,24 +2244,25 @@ def create_app():
                 Transaction.status.in_(["Posted","Reversal"])).all())
             ledger={}
             unassigned=[]
+            paired_reversals=[]
             disbursement=Decimal("0.00")
             ledger_principal_paid=Decimal("0.00")
             ledger_interest_paid=Decimal("0.00")
             for txn in linked:
-                sign=Decimal("-1.00") if txn.status=="Reversal" else Decimal("1.00")
-                amount=money(txn.amount)*sign
+                amount=_effective_ledger_amount(txn)
+                if txn.status=="Reversal" and amount==0:
+                    paired_reversals.append(txn.reference)
+                    continue
                 if txn.category=="LOAN_DISBURSEMENT":
                     disbursement += amount
                     continue
                 if txn.category=="LOAN_PRINCIPAL": ledger_principal_paid += amount
                 else: ledger_interest_paid += amount
-                m=re.search(r"instalment\s+(\d+)", txn.description or "", re.I)
-                if not m:
-                    m=re.search(r"-(?:I|P)-(\d{3})$", txn.reference or "", re.I)
-                if not m:
+                no=_transaction_installment_no(txn)
+                if no is None:
                     unassigned.append(txn.reference)
                     continue
-                no=int(m.group(1)); bucket=ledger.setdefault(no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
+                bucket=ledger.setdefault(no,{"principal":Decimal("0.00"),"interest":Decimal("0.00")})
                 bucket["principal" if txn.category=="LOAN_PRINCIPAL" else "interest"] += amount
             differences=[]
             for inst in loan.schedules:
@@ -2237,6 +2280,7 @@ def create_app():
             if differences: flags.append("instalment_allocation_mismatch")
             if unassigned: flags.append("unassigned_repayment")
             output.append({"loan":loan,"differences":differences,"unassigned":unassigned,
+                "paired_reversals":paired_reversals,
                 "posted_count":len(linked),"ledger_p":ledger_principal_paid,"ledger_i":ledger_interest_paid,
                 "disbursement":disbursement,"schedule_principal":schedule_p,
                 "ledger_outstanding":ledger_outstanding,"schedule_interest":schedule_i,
