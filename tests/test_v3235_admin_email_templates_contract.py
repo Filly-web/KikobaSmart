@@ -26,3 +26,24 @@ def test_standard_templates_are_created_automatically_and_preserve_customization
     assert 'def ensure_kikoba_email_templates()' in APP
     assert 'if not KikobaEmailTemplate.query.filter_by(template_key=key).first()' in APP
     assert 'ensure_kikoba_email_templates(); db.session.commit()' in APP
+
+
+def test_templates_page_is_system_generated_and_read_only():
+    assert '@app.route("/notifications/email-templates")' in APP
+    assert 'ensure_kikoba_email_templates(); db.session.commit()' in APP
+    assert 'Add / update template' not in (ROOT/'templates'/'email_templates.html').read_text(encoding='utf-8')
+    assert 'Automatically generated templates' in (ROOT/'templates'/'email_templates.html').read_text(encoding='utf-8')
+
+
+def test_user_control_owns_user_email_settings():
+    assert 'def users()' in APP
+    assert 'action == "update_email"' in APP
+    assert 'KikobaNotificationRecipient(target_type="user"' in APP
+    users_page=(ROOT/'templates'/'users.html').read_text(encoding='utf-8')
+    for term in ['name="email"','name="verified"','name="enabled"','name="categories"','Save email settings']:
+        assert term in users_page
+
+
+def test_member_notifications_can_use_linked_user_email_settings():
+    assert 'linked_user = User.query.filter_by(member_id=target_id, active=True)' in APP
+    assert 'target_type="user",target_id=linked_user.id' in APP
