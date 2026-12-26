@@ -272,3 +272,8 @@ The Contributions & Penalties page now includes a Monthly Batch Contribution Upl
 - Email address entry, verification status, enable/disable controls and notification-category preferences are available only to Administrators.
 - Standard notification templates are seeded automatically by `flask --app wsgi.py init-kikoba-notifications`; existing edited templates are preserved.
 - The feature uses the existing Kikoba email delivery queue and does not modify CETTP tables.
+
+
+## V3.2.38 dashboard and email worker
+
+Leaders default to their own linked member overview; use the dashboard tabs to view another individual or the group. Render Blueprint now defines a five-minute email-worker Cron service. Configure the SMTP secrets on both the web and Cron services, confirm recipient email addresses are verified/enabled and subscribed to the event category, then run `flask --app wsgi.py test-kikoba-email` in the Render Shell to validate Yahoo SMTP authentication and submit a test message. Environment-variable presence alone is not proof of SMTP connectivity. See `DEPLOYMENT_V3_2_38_PERSONAL_DASHBOARD_EMAIL_WORKER.md`.

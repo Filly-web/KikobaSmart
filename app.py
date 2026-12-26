@@ -1,4 +1,4 @@
-import os, secrets, csv, io, hashlib, re, json, smtplib
+import os, secrets, csv, io, hashlib, re, json, smtplib, ssl
 from datetime import datetime, date, timedelta
 from calendar import monthrange
 from decimal import Decimal, ROUND_HALF_UP
@@ -928,21 +928,35 @@ def create_app():
         as_at=request.args.get("as_at")
         try: d=date.fromisoformat(as_at) if as_at else date.today()
         except ValueError: d=date.today()
-        # Leaders see group figures plus an individually selectable member statement.
-        selected_member_id = mid if mid else request.args.get("member_id", type=int)
+        # Leaders have distinct group and individual dashboard views. Members
+        # always see only their own individual view.
+        view = "individual" if u.role == "Member" else request.args.get("view", "individual")
+        if view not in {"group", "individual"}: view = "group"
+        selected_member_id = mid if mid else (request.args.get("member_id", type=int) if view == "individual" and request.args.get("member_id") else (u.member_id if view == "individual" else None))
         selected_member = Member.query.filter_by(id=selected_member_id).first() if selected_member_id else None
         member_options = Member.query.filter_by(active=True).order_by(Member.member_no).all() if u.role != "Member" else []
-        t=totals(d,mid)
-        loans=Loan.query.filter_by(member_id=mid).all() if mid else Loan.query.all()
-        mkoba_components=mkoba_balance_components(d, mid)
+        # Use an impossible member id when an individual view has no linked/selected
+        # member. This deliberately returns zero scoped figures rather than ever
+        # falling back to group totals in a personal dashboard.
+        if u.role == "Member":
+            scope_member_id = mid if mid else -1
+        elif view == "individual":
+            scope_member_id = selected_member.id if selected_member else -1
+        else:
+            scope_member_id = None
+        t=totals(d,scope_member_id)
+        loans=Loan.query.filter_by(member_id=scope_member_id).all() if scope_member_id is not None else Loan.query.all()
+        mkoba_components=mkoba_balance_components(d, scope_member_id)
         principal=mkoba_components["outstanding_principal"]
         interest=sum((loan_outstanding(l)[1] for l in loans),Decimal("0"))
         interest_realised=mkoba_components["realised_profit"]
-        cashflow=mkoba_cashflow(d)
-        balance_basis=mkoba_balance_basis()
-        cash=selected_mkoba_balance(d)
-        members=Member.query.filter_by(active=True).count() if not mid else 1
-        overdue_rows=overdue_obligations(d, mid)
+        cashflow=mkoba_cashflow(d) if scope_member_id is None else None
+        balance_basis=mkoba_balance_basis() if scope_member_id is None else "individual"
+        # The group cash-led control is an aggregate and must not be presented
+        # as an individual member's wallet balance.
+        cash=selected_mkoba_balance(d) if scope_member_id is None else mkoba_components["balance"]
+        members=Member.query.filter_by(active=True).count() if scope_member_id is None else (1 if selected_member or u.role == "Member" else 0)
+        overdue_rows=overdue_obligations(d, scope_member_id)
         overdue_summary=overdue_member_summary(overdue_rows)
         individual_weeks=[]
         individual_totals={"SHARE":Decimal("0"),"SOCIAL":Decimal("0")}
@@ -990,7 +1004,8 @@ def create_app():
             member_options=member_options,selected_member=selected_member,individual_weeks=individual_weeks,
             individual_totals=individual_totals,individual_principal=individual_principal,individual_interest=individual_interest,
             goal_member=goal_member,goal_year=goal_year,year_goal=year_goal,year_goal_target=year_goal_target,
-            year_goal_actual=year_goal_actual,year_goal_remaining=year_goal_remaining,year_goal_percent=year_goal_percent)
+            year_goal_actual=year_goal_actual,year_goal_remaining=year_goal_remaining,year_goal_percent=year_goal_percent,
+            dashboard_view=view)
     @app.route("/login",methods=["GET","POST"])
     def login():
         if request.method=="POST":
@@ -1334,7 +1349,7 @@ def create_app():
     @roles_required("Administrator","Chairman")
     def notification_email_logs():
         rows=KikobaEmailDelivery.query.order_by(KikobaEmailDelivery.created_at.desc()).limit(500).all()
-        return render_template("email_logs.html",rows=rows)
+        return render_template("email_logs.html",rows=rows,smtp_status=kikoba_smtp_status())
 
     @app.route("/notifications/email-logs/<int:delivery_id>/retry",methods=["POST"])
     @roles_required("Administrator","Chairman")
@@ -1434,20 +1449,65 @@ def create_app():
                         target_url="/contributions/reports?report_type=group",email=True); queued+=1
         db.session.commit(); print(f"Queued {queued} reminder/statement/report notification(s).")
 
+    def kikoba_smtp_status():
+        """Report presence of SMTP settings without exposing credential values."""
+        username=os.getenv("SMTP_USERNAME")
+        required={"SMTP_HOST":os.getenv("SMTP_HOST"),"SMTP_USERNAME":username,
+            "SMTP_PASSWORD":os.getenv("SMTP_PASSWORD"),"SMTP_FROM":os.getenv("SMTP_FROM") or username}
+        missing=[key for key,value in required.items() if not value]
+        return {"active":not missing,"missing":missing}
+
+    @app.cli.command("check-kikoba-email-config")
+    def check_kikoba_email_config():
+        status=kikoba_smtp_status()
+        if status["active"]:
+            print("Yahoo SMTP configuration: CONFIGURED (credentials are present; authentication not yet tested).")
+        else:
+            print("Yahoo SMTP configuration: INCOMPLETE. Missing: " + ", ".join(status["missing"]))
+        queued=KikobaEmailDelivery.query.filter_by(status="Queued").count()
+        failed=KikobaEmailDelivery.query.filter_by(status="Failed").count()
+        unverified=KikobaNotificationRecipient.query.filter_by(verified=False).count()
+        disabled=KikobaNotificationRecipient.query.filter_by(enabled=False).count()
+        print(f"Email queue: {queued} queued, {failed} failed. Recipient settings: {unverified} unverified, {disabled} disabled.")
+
+    @app.cli.command("test-kikoba-email")
+    def test_kikoba_email():
+        """Authenticate with Yahoo and send a real test email to SMTP_FROM/SMTP_USERNAME."""
+        status=kikoba_smtp_status()
+        if not status["active"]:
+            raise RuntimeError("Yahoo SMTP configuration is incomplete: " + ", ".join(status["missing"]))
+        host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME")
+        password=os.getenv("SMTP_PASSWORD"); sender=os.getenv("SMTP_FROM") or username
+        msg=EmailMessage(); msg["Subject"]="Kikoba Smart SMTP delivery test"; msg["From"]=sender; msg["To"]=sender
+        msg.set_content("This is a test email from Kikoba Smart. Yahoo SMTP authentication and message submission succeeded.")
+        if port == 465:
+            with smtplib.SMTP_SSL(host,port,timeout=30,context=ssl.create_default_context()) as server:
+                server.login(username,password); server.send_message(msg)
+        else:
+            with smtplib.SMTP(host,port,timeout=30) as server:
+                server.ehlo(); server.starttls(context=ssl.create_default_context()); server.ehlo()
+                server.login(username,password); server.send_message(msg)
+        print(f"SMTP authentication and test-message submission succeeded for {sender}.")
+
     @app.cli.command("send-kikoba-emails")
     def send_kikoba_emails():
         ensure_kikoba_email_templates(); db.session.commit()
+        status=kikoba_smtp_status()
+        if not status["active"]:
+            raise RuntimeError("Yahoo SMTP is INACTIVE. Missing Render environment variables: " + ", ".join(status["missing"]))
         host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
         sender=os.getenv("SMTP_FROM") or username
-        if not host or not sender: raise RuntimeError("Configure SMTP_HOST and SMTP_FROM (plus SMTP credentials where required).")
         pending=KikobaEmailDelivery.query.filter_by(status="Queued").order_by(KikobaEmailDelivery.created_at).limit(100).all()
         for item in pending:
             try:
                 msg=EmailMessage(); msg["Subject"]=item.subject; msg["From"]=sender; msg["To"]=item.recipient_email; msg.set_content(item.body)
-                with smtplib.SMTP(host,port,timeout=30) as server:
-                    server.starttls()
-                    if username and password: server.login(username,password)
-                    server.send_message(msg)
+                if port == 465:
+                    with smtplib.SMTP_SSL(host,port,timeout=30,context=ssl.create_default_context()) as server:
+                        server.login(username,password); server.send_message(msg)
+                else:
+                    with smtplib.SMTP(host,port,timeout=30) as server:
+                        server.ehlo(); server.starttls(context=ssl.create_default_context()); server.ehlo()
+                        server.login(username,password); server.send_message(msg)
                 item.status="Sent"; item.sent_at=datetime.utcnow(); item.attempts+=1; item.last_error=None
             except Exception as exc:
                 item.status="Failed"; item.attempts+=1; item.last_error=str(exc)[:2000]
