@@ -1,2 +1,1 @@
-Kikoba Smart V3.2.41
-Mobile-first redesign with approved Royal Blue financial-services palette; bilingual shell; light/dark theme; safe PWA foundation
+KIKOBA SMART V3.2.42 - COMPACT FINANCIAL UI
