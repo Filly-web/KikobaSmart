@@ -3299,6 +3299,13 @@ def create_app():
             if not password: raise RuntimeError("Set BOOTSTRAP_ADMIN_PASSWORD before initialising the database.")
             u.set_password(password); db.session.add(u); db.session.commit()
         print("Database tables checked and administrator bootstrap completed. No placeholder members are created.")
+    @app.route("/service-worker.js", methods=["GET"])
+    def kikoba_service_worker():
+        response = app.send_static_file("sw.js")
+        response.headers["Service-Worker-Allowed"] = "/"
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
     return app
 # Expose the Flask instance for both `gunicorn app:app` and `gunicorn wsgi:app`.
 app = create_app()

@@ -1,0 +1,22 @@
+{
+  "name": "Kikoba Smart",
+  "short_name": "Kikoba",
+  "description": "Kikoba Smart cooperative savings and lending",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F4F7F5",
+  "theme_color": "#126B48",
+  "icons": [
+    {
+      "src": "/static/icons/kikoba-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/static/icons/kikoba-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

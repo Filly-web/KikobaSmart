@@ -283,3 +283,12 @@ Leaders default to their own linked member overview; use the dashboard tabs to v
 Event-driven contribution confirmations, Chairman approval/rejection notices, loan repayment receipts and administrator announcements are now sent immediately after their underlying database transaction commits. They do not wait for cron-job.org. Scheduled reminders and monthly statements remain queued for the worker. The web service exposes a token-protected POST endpoint at `/internal/email-worker`; the existing CLI command and endpoint share one queue processor. Queue rows are conditionally claimed before SMTP submission to prevent concurrent workers from sending the same queued row. See `DEPLOYMENT_V3_2_39_IMMEDIATE_EMAIL_AND_SECURE_WORKER.md` for Render and cron-job.org settings.
 
 This release adds no database tables or migrations and does not alter CETTP tables or financial records. Back up the existing PostgreSQL database before deployment and keep the current `DATABASE_URL`.
+
+
+## V3.2.40 – Mobile-first interface update
+- Responsive mobile navigation with fixed bottom navigation and slide-out role-aware menu.
+- Kikoba green visual system and improved touch targets.
+- English/Kiswahili switch for the shared application navigation shell and login screen.
+- Light/dark theme preference stored locally in the user's browser.
+- PWA manifest and root-scoped service worker. The service worker caches only same-origin `/static/` GET assets; it does not cache pages, API responses, financial records, or authenticated content.
+- No database schema, financial calculations, business workflows, approval rules, email worker logic, or existing records are changed.
