@@ -291,6 +291,18 @@ class KikobaEmailDelivery(db.Model):
     sent_at = db.Column(db.DateTime)
     created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
 
+class KikobaNotificationRecipient(db.Model):
+    __tablename__ = "kikoba_notification_recipient"
+    id = db.Column(db.Integer, primary_key=True)
+    target_type = db.Column(db.String(12), nullable=False)  # member or user
+    target_id = db.Column(db.Integer, nullable=False, index=True)
+    email = db.Column(db.String(320), nullable=False)
+    verified = db.Column(db.Boolean, nullable=False, default=False)
+    enabled = db.Column(db.Boolean, nullable=False, default=True)
+    categories_json = db.Column(db.Text, nullable=False, default='["all"]')
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    __table_args__ = (db.UniqueConstraint("target_type", "target_id", name="uq_kikoba_notification_recipient"),)
+
 class KikobaEmailTemplate(db.Model):
     __tablename__ = "kikoba_email_template"
     id = db.Column(db.Integer, primary_key=True)
@@ -299,25 +311,60 @@ class KikobaEmailTemplate(db.Model):
     body = db.Column(db.Text, nullable=False)
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
-def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True):
+DEFAULT_KIKOBA_EMAIL_TEMPLATES = {
+    "contribution_confirmation": ("Contribution received - {member_name}", "Hello {member_name},\n\nYour {category} contribution of TZS {amount} was recorded on {date}. Reference: {reference}."),
+    "contribution_approval_request": ("Contribution awaiting Chairman approval", "A {category} contribution of TZS {amount} for {member_name} was submitted by {submitter}. Please review it in Kikoba Smart."),
+    "contribution_approved": ("Contribution approved - {member_name}", "Hello {member_name},\n\nYour {category} contribution of TZS {amount} dated {date} has been approved. Reference: {reference}."),
+    "contribution_rejected": ("Contribution not approved", "Your submitted contribution of TZS {amount} was not approved. {reason}"),
+    "loan_repayment_receipt": ("Loan repayment receipt - {member_name}", "Hello {member_name},\n\nYour loan repayment of TZS {amount} was recorded. Loan reference: {loan_reference}."),
+    "loan_repayment_reminder": ("Loan repayment reminder - {member_name}", "Hello {member_name},\n\nYour loan instalment of TZS {amount} is {due_label}. Due date: {due_date}."),
+    "overdue_contribution": ("Overdue contribution reminder - {member_name}", "Hello {member_name},\n\nOur records show an outstanding contribution. Please contact the administration for details."),
+    "monthly_statement": ("Your monthly contribution statement - {member_name}", "Hello {member_name},\n\nYour contribution statement for {period} is ready. Sign in to Kikoba Smart to view it."),
+    "administrator_report": ("Monthly group contribution report", "The consolidated contribution report for {period} is ready in Kikoba Smart."),
+    "announcement": ("Kikoba Smart announcement", "{message}"),
+}
+
+def ensure_kikoba_email_templates():
+    for key, (subject, body) in DEFAULT_KIKOBA_EMAIL_TEMPLATES.items():
+        if not KikobaEmailTemplate.query.filter_by(template_key=key).first():
+            db.session.add(KikobaEmailTemplate(template_key=key, subject=subject, body=body))
+    db.session.flush()
+
+def _notification_email(target_type, target_id):
+    setting=KikobaNotificationRecipient.query.filter_by(target_type=target_type,target_id=target_id).first()
+    if not setting or not setting.enabled or not setting.verified:
+        return None, None
+    return setting, setting.email
+
+def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None):
     if user_id or member_id:
         db.session.add(KikobaNotification(recipient_user_id=user_id, recipient_member_id=member_id,
             title=title, body=body, category=category, target_url=target_url))
-    if email and member_id:
-        member=db.session.get(Member, member_id)
-        if member and member.email:
-            email_body=body
-            if target_url and os.getenv("APP_BASE_URL"):
-                email_body += "\n\nOpen in the secure member portal: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
-            db.session.add(KikobaEmailDelivery(recipient_email=member.email, subject=title, body=email_body, category=category))
-    elif email and user_id:
-        recipient=db.session.get(User, user_id)
-        member=db.session.get(Member, recipient.member_id) if recipient and recipient.member_id else None
-        if member and member.email:
-            email_body=body
-            if target_url and os.getenv("APP_BASE_URL"):
-                email_body += "\n\nOpen the secure Kikoba portal: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
-            db.session.add(KikobaEmailDelivery(recipient_email=member.email, subject=title, body=email_body, category=category))
+    if not email:
+        return
+    target_type, target_id = ("member", member_id) if member_id else (("user", user_id) if user_id else (None, None))
+    if not target_type:
+        return
+    setting, address = _notification_email(target_type, target_id)
+    if not address:
+        return
+    if setting.categories_json:
+        try: categories=json.loads(setting.categories_json)
+        except Exception: categories=["all"]
+        if "all" not in categories and category not in categories:
+            return
+    subject, email_body = title, body
+    if template_key:
+        tpl=KikobaEmailTemplate.query.filter_by(template_key=template_key).first()
+        if tpl:
+            class SafeValues(dict):
+                def __missing__(self, key): return ""
+            values=SafeValues(template_data or {})
+            subject=tpl.subject.format_map(values)
+            email_body=tpl.body.format_map(values)
+    if target_url and os.getenv("APP_BASE_URL"):
+        email_body += "\n\nOpen Kikoba Smart: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
+    db.session.add(KikobaEmailDelivery(recipient_email=address, subject=subject, body=email_body, category=category))
 
 def current_user():
     uid = session.get("user_id")
@@ -1291,6 +1338,33 @@ def create_app():
         flash("Email queued for retry. The SMTP worker must be run to deliver it.","success")
         return redirect(url_for("notification_email_logs"))
 
+    @app.route("/notifications/email-management",methods=["GET","POST"])
+    @roles_required("Administrator")
+    def notification_email_management():
+        if request.method == "POST":
+            target_type=request.form.get("target_type", "member")
+            target_id=request.form.get("target_id", type=int)
+            email=request.form.get("email", "").strip()
+            if target_type not in {"member", "user"} or not target_id or "@" not in email:
+                flash("Select a valid member/user and enter a valid email address.", "danger")
+            elif (target_type == "member" and not db.session.get(Member,target_id)) or (target_type == "user" and not db.session.get(User,target_id)):
+                flash("The selected account could not be found.", "danger")
+            else:
+                item=KikobaNotificationRecipient.query.filter_by(target_type=target_type,target_id=target_id).first()
+                if not item:
+                    item=KikobaNotificationRecipient(target_type=target_type,target_id=target_id,email=email)
+                    db.session.add(item)
+                item.email=email
+                item.verified=(request.form.get("verified") == "on")
+                item.enabled=(request.form.get("enabled") == "on")
+                cats=request.form.getlist("categories")
+                item.categories_json=json.dumps(cats or ["all"])
+                db.session.commit()
+                flash("Notification email settings saved by Administrator.", "success")
+            return redirect(url_for("notification_email_management"))
+        recipients=KikobaNotificationRecipient.query.order_by(KikobaNotificationRecipient.target_type,KikobaNotificationRecipient.target_id).all()
+        return render_template("email_management.html", recipients=recipients, members=Member.query.order_by(Member.full_name).all(), users=User.query.order_by(User.full_name).all())
+
     @app.route("/notifications/email-templates",methods=["GET","POST"])
     @roles_required("Administrator")
     def notification_email_templates():
@@ -1364,6 +1438,7 @@ def create_app():
 
     @app.cli.command("send-kikoba-emails")
     def send_kikoba_emails():
+        ensure_kikoba_email_templates(); db.session.commit()
         host=os.getenv("SMTP_HOST"); port=int(os.getenv("SMTP_PORT","587")); username=os.getenv("SMTP_USERNAME"); password=os.getenv("SMTP_PASSWORD")
         sender=os.getenv("SMTP_FROM") or username
         if not host or not sender: raise RuntimeError("Configure SMTP_HOST and SMTP_FROM (plus SMTP credentials where required).")
@@ -3050,9 +3125,10 @@ def create_app():
     def init_kikoba_notifications():
         """Create only new Kikoba-owned approval/notification tables; never alter shared tables."""
         tables=[KikobaPendingContribution.__table__,KikobaNotification.__table__,
-            KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__]
+            KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__,KikobaNotificationRecipient.__table__]
         db.metadata.create_all(bind=db.engine,tables=tables,checkfirst=True)
-        print("Created/verified only Kikoba pending-contribution and notification tables.")
+        ensure_kikoba_email_templates(); db.session.commit()
+        print("Created/verified only Kikoba pending-contribution and notification tables; default templates ensured.")
 
     @app.cli.command("init-db")
     def init_db():

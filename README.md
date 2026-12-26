@@ -265,3 +265,10 @@ The Contributions & Penalties page now includes a Monthly Batch Contribution Upl
 - Linked contribution-week allocation rows and legacy self-references are removed before transaction deletion. The operation is atomic and rolls back if the schedule allocation cannot be safely identified or does not reconcile.
 - Loan disbursement transactions are protected from deletion through transaction history because deleting only the cash transaction would leave the loan principal record inconsistent.
 - This operation is destructive and cannot be undone from the application. Take a database backup before deployment and before deleting production transactions.
+
+
+## V3.2.35 — Administrator email management and automatic templates
+- Added the Kikoba-only `kikoba_notification_recipient` table for notification email addresses and per-recipient delivery settings.
+- Email address entry, verification status, enable/disable controls and notification-category preferences are available only to Administrators.
+- Standard notification templates are seeded automatically by `flask --app wsgi.py init-kikoba-notifications`; existing edited templates are preserved.
+- The feature uses the existing Kikoba email delivery queue and does not modify CETTP tables.
