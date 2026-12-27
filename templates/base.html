@@ -27,6 +27,7 @@
     <a class="side-link" href="{{url_for('contribution_reports')}}"><span class="nav-symbol">▤</span><span data-i18n="contributionReports">Contribution reports</span></a>
     <a class="side-link" href="{{url_for('contribution_weekly_status')}}"><span class="nav-symbol">▦</span><span data-i18n="weeklyObligations">Weekly obligations</span></a>
     <a class="side-link" href="{{url_for('loans')}}"><span class="nav-symbol">↗</span><span data-i18n="loanTracking">Loan tracking</span></a>
+    {% if user.role=='Administrator' %}<a class="side-link" href="{{url_for('admin_rejected_loan_cleanup')}}"><span class="nav-symbol">⌫</span><span>Rejected application cleanup</span></a>{% endif %}
     <a class="side-link" href="{{url_for('overdues')}}"><span class="nav-symbol">◷</span><span>{% if user.role=='Member' %}<span data-i18n="myOverdues">My Overdues</span>{% else %}<span data-i18n="overdueManagement">Overdue Management</span>{% endif %}</span></a>
     <a class="side-link" href="{{url_for('loan_applications')}}"><span class="nav-symbol">▣</span><span>{% if user.role=='Member' %}<span data-i18n="applyLoan">Apply for a loan</span>{% else %}<span data-i18n="loanApplications">Loan applications</span>{% endif %}</span></a>
     {% if user.role!='Member' %}

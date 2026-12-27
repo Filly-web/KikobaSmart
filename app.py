@@ -115,6 +115,18 @@ class LoanApplication(db.Model):
     reviewed_at = db.Column(db.DateTime)
     member = db.relationship("Member")
 
+class KikobaRejectedLoanArchive(db.Model):
+    """Kikoba-only immutable snapshot/audit record for safely purged rejected applications."""
+    __tablename__ = "kikoba_rejected_loan_archive"
+    id = db.Column(db.Integer, primary_key=True)
+    original_application_id = db.Column(db.Integer, nullable=False, index=True)
+    application_no = db.Column(db.String(40), nullable=False, index=True)
+    member_id = db.Column(db.Integer, nullable=False, index=True)
+    snapshot_json = db.Column(db.Text, nullable=False)
+    archived_by_user_id = db.Column(db.Integer, nullable=False)
+    archived_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    action = db.Column(db.String(30), nullable=False, default="PURGED_REJECTED_APPLICATION")
+
 class LoanInstallment(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     loan_id = db.Column(db.Integer, db.ForeignKey("loan.id"), nullable=False)
@@ -1020,6 +1032,11 @@ def create_app():
         else:
             scope_member_id = None
         t=totals(d,scope_member_id)
+        # V3.2.43: personal contributions and group M-KOBA are separate dashboard balances.
+        personal_scope_id = u.member_id if u.member_id else -1
+        personal_totals = totals(d, personal_scope_id)
+        personal_contribution_balance = money(personal_totals.share + personal_totals.social)
+        group_mkoba_balance = selected_mkoba_balance(d)
         loans=Loan.query.filter_by(member_id=scope_member_id).all() if scope_member_id is not None else Loan.query.all()
         mkoba_components=mkoba_balance_components(d, scope_member_id)
         principal=mkoba_components["outstanding_principal"]
@@ -1074,6 +1091,7 @@ def create_app():
         year_goal_percent = min(100, float((year_goal_actual/year_goal_target*100) if year_goal_target else 0))
         return render_template("dashboard.html",t=t,loans=loans,principal=principal,interest=interest,
             interest_realised=interest_realised,cash=cash,cashflow=cashflow,mkoba_components=mkoba_components,
+            personal_contribution_balance=personal_contribution_balance,group_mkoba_balance=group_mkoba_balance,
             balance_basis=balance_basis,members=members,as_at=d,
             overdue_rows=overdue_rows,overdue_summary=overdue_summary,overdue_totals=overdue_totals,
             member_options=member_options,selected_member=selected_member,individual_weeks=individual_weeks,
@@ -1589,9 +1607,17 @@ def create_app():
             db.session.add(Transaction(reference=loan.loan_no+"-OUT",member_id=loan.member_id,loan_id=loan.id,txn_type="Disbursement",
                 category="LOAN_DISBURSEMENT",amount=p,transaction_date=d,description="Loan disbursement",created_by=current_user().id))
             db.session.commit(); flash("Loan and repayment schedule created.","success"); return redirect(url_for("loans"))
-        ls=Loan.query.order_by(Loan.disbursement_date.desc()).all()
-        if current_user().role=="Member": ls=[x for x in ls if x.member_id==current_user().member_id]
-        return render_template("loans.html",members=Member.query.filter_by(active=True).all(),loans=ls)
+        loan_search=request.args.get("search","").strip()
+        loan_query=Loan.query.join(Member).order_by(Loan.disbursement_date.desc())
+        if current_user().role=="Member":
+            loan_query=loan_query.filter(Loan.member_id==current_user().member_id)
+        if loan_search:
+            pattern=f"%{loan_search}%"
+            loan_query=loan_query.filter(or_(Loan.loan_no.ilike(pattern),
+                Member.full_name.ilike(pattern),Member.member_no.ilike(pattern)))
+        ls=loan_query.all()
+        return render_template("loans.html",members=Member.query.filter_by(active=True).all(),
+            loans=ls,loan_search=loan_search)
     @app.route("/loans/<int:loan_id>/receipt.pdf")
     @login_required
     def loan_receipt(loan_id):
@@ -1669,6 +1695,71 @@ def create_app():
         if u.role not in ["Administrator","Chairman","Secretary","Treasurer"]: abort(403)
         applications=LoanApplication.query.order_by(LoanApplication.created_at.desc()).all()
         return render_template("loan_applications.html",applications=applications,review_mode=True)
+
+    @app.route("/admin/rejected-loan-applications", methods=["GET", "POST"])
+    @roles_required("Administrator")
+    def admin_rejected_loan_cleanup():
+        """Preview and purge only rejected applications with no detectable financial dependencies."""
+        def inspect_candidates():
+            candidates = LoanApplication.query.filter_by(status="Rejected").order_by(LoanApplication.created_at.asc()).all()
+            eligible, blocked = [], []
+            inspector = inspect(db.engine)
+            schema = inspector.default_schema_name
+            # Fail closed if any other table has a foreign key into loan_application.
+            external_refs = []
+            for table in inspector.get_table_names(schema=schema):
+                if table in {"loan_application", "kikoba_rejected_loan_archive"}:
+                    continue
+                for fk in inspector.get_foreign_keys(table, schema=schema):
+                    if fk.get("referred_table") == "loan_application" and fk.get("referred_schema") in (None, schema):
+                        external_refs.append(table)
+            for a in candidates:
+                reasons = []
+                if external_refs:
+                    reasons.append("Referenced by another table: " + ", ".join(sorted(set(external_refs))))
+                if Loan.query.filter_by(member_id=a.member_id).first():
+                    reasons.append("Member has an existing loan; application-to-loan linkage cannot be safely ruled out")
+                if Transaction.query.filter(Transaction.description.ilike("%" + a.application_no + "%")).first():
+                    reasons.append("A financial transaction references this application number")
+                if a.approved_amount is not None or a.status != "Rejected":
+                    reasons.append("Application is not an unapproved rejected record")
+                (blocked if reasons else eligible).append((a, reasons))
+            return eligible, blocked
+
+        eligible, blocked = inspect_candidates()
+        if request.method == "POST":
+            if request.form.get("action") != "purge":
+                flash("Select the confirmed cleanup action.", "warning")
+                return redirect(url_for("admin_rejected_loan_cleanup"))
+            if request.form.get("confirm_text", "").strip() != "DELETE REJECTED APPLICATIONS":
+                flash("Confirmation text did not match. No records were changed.", "danger")
+                return redirect(url_for("admin_rejected_loan_cleanup"))
+            try:
+                # Recompute eligibility inside the transaction; never trust the earlier preview.
+                eligible, blocked = inspect_candidates()
+                for a, _ in eligible:
+                    snapshot = {"application_no": a.application_no, "member_id": a.member_id,
+                        "requested_amount": str(a.requested_amount), "purpose": a.purpose,
+                        "repayment_months": a.repayment_months, "preferred_network": a.preferred_network,
+                        "mobile_number": a.mobile_number, "preferred_first_due": a.preferred_first_due.isoformat(),
+                        "status": a.status, "leader_notes": a.leader_notes,
+                        "approved_amount": str(a.approved_amount) if a.approved_amount is not None else None,
+                        "approved_rate": str(a.approved_rate) if a.approved_rate is not None else None,
+                        "reviewed_by": a.reviewed_by, "submitted_by": a.submitted_by,
+                        "created_at": a.created_at.isoformat() if a.created_at else None,
+                        "reviewed_at": a.reviewed_at.isoformat() if a.reviewed_at else None}
+                    db.session.add(KikobaRejectedLoanArchive(original_application_id=a.id,
+                        application_no=a.application_no, member_id=a.member_id,
+                        snapshot_json=json.dumps(snapshot, ensure_ascii=False),
+                        archived_by_user_id=current_user().id))
+                    db.session.delete(a)
+                db.session.commit()
+                flash(f"Safely removed {len(eligible)} rejected application(s). Audit snapshots were retained in the Kikoba archive. {len(blocked)} record(s) were blocked.", "success")
+            except Exception as e:
+                db.session.rollback()
+                flash(f"Cleanup was rolled back; no partial deletion was committed. {e}", "danger")
+            return redirect(url_for("admin_rejected_loan_cleanup"))
+        return render_template("admin_rejected_loan_cleanup.html", eligible=eligible, blocked=blocked)
 
     @app.route("/loan-applications/<int:application_id>/decision", methods=["POST"])
     @roles_required("Administrator","Chairman","Secretary","Treasurer")

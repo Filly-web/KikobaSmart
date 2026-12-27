@@ -5,6 +5,20 @@
 <div class="d-flex flex-wrap justify-content-between align-items-center mb-4"><div><div class="eyebrow">OVERVIEW · {{ as_at.strftime('%d %B %Y') }}</div><h2 class="page-title">Financial Dashboard</h2></div>
 <form class="d-flex gap-2"><input type="hidden" name="view" value="{{dashboard_view}}">{% if selected_member and dashboard_view=='individual' %}<input type="hidden" name="member_id" value="{{selected_member.id}}">{% endif %}<input class="form-control" type="date" name="as_at" value="{{as_at.isoformat()}}"><button class="btn btn-outline-primary">View</button></form></div>
 {% if user.role != 'Member' %}<ul class="nav nav-pills mb-4"><li class="nav-item"><a class="nav-link {% if dashboard_view=='group' %}active{% endif %}" href="{{url_for('home',view='group',as_at=as_at.isoformat())}}">Group Overview</a></li><li class="nav-item"><a class="nav-link {% if dashboard_view=='individual' %}active{% endif %}" href="{{url_for('home',view='individual',as_at=as_at.isoformat(),member_id=selected_member.id if selected_member else '')}}">Individual Overview</a></li></ul>{% endif %}
+<div class="panel balance-tabs-panel mb-4">
+  <ul class="nav nav-tabs balance-tabs" id="balanceTabs" role="tablist">
+    <li class="nav-item" role="presentation"><button class="nav-link active" id="my-contribution-tab" data-bs-toggle="tab" data-bs-target="#my-contribution-pane" type="button" role="tab" aria-controls="my-contribution-pane" aria-selected="true">Your Contribution Balance</button></li>
+    <li class="nav-item" role="presentation"><button class="nav-link" id="group-mkoba-tab" data-bs-toggle="tab" data-bs-target="#group-mkoba-pane" type="button" role="tab" aria-controls="group-mkoba-pane" aria-selected="false">Group M-KOBA Balance</button></li>
+  </ul>
+  <div class="tab-content pt-3">
+    <div class="tab-pane fade show active" id="my-contribution-pane" role="tabpanel" aria-labelledby="my-contribution-tab" tabindex="0">
+      <div class="metric-card balance-personal"><div class="metric-label">YOUR CONTRIBUTION BALANCE · SHARE + SOCIAL</div><div class="metric-value">{{fmt(personal_contribution_balance)}}</div><div class="small text-muted">Your own posted SHARE and SOCIAL contributions. Loan balances are not deducted.</div></div>
+    </div>
+    <div class="tab-pane fade" id="group-mkoba-pane" role="tabpanel" aria-labelledby="group-mkoba-tab" tabindex="0">
+      <div class="metric-card balance-group"><div class="metric-label">GROUP M-KOBA BALANCE</div><div class="metric-value">{{fmt(group_mkoba_balance)}}</div><div class="small text-muted">Group SHARE + SOCIAL − outstanding loan principal + realised interest.</div></div>
+    </div>
+  </div>
+</div>
 {% if dashboard_view=='group' or user.role=='Member' %}<div class="eyebrow mb-2">GROUP OVERVIEW</div>{% else %}<div class="eyebrow mb-2">INDIVIDUAL OVERVIEW{% if selected_member %} · {{selected_member.full_name}}{% endif %}</div>{% endif %}
 {% if dashboard_view=='group' or user.role=='Member' %}<div class="row g-3 mb-4">
 {% for label,value in [('SHARE',fmt(t.share)),('SOCIAL',fmt(t.social)),('Loan balance',fmt(principal)),('Interest earned',fmt(interest_realised))] %}

@@ -23,7 +23,7 @@ function params(){return new URLSearchParams(new FormData(document.getElementByI
 function localDate(d){let p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())}
 function setMonth(){let d=new Date(),a=new Date(d.getFullYear(),d.getMonth(),1),b=new Date(d.getFullYear(),d.getMonth()+1,0);document.querySelector('[name=start]').value=localDate(a);document.querySelector('[name=end]').value=localDate(b)}
 function setAll(){document.querySelector('[name=start]').value='';document.querySelector('[name=end]').value=''}
-function downloadReport(ext){const form=document.getElementById('reportForm');if(!form.report_type.value){alert('Choose a report type.');return;}if(form.report_type.value==='individual' && !form.member_id?.value){alert('Choose a member for the individual report.');return;}let p=params();window.location='{{url_for("contribution_report_xlsx")}}'.replace('export.xlsx','export.'+ext)+'?'+p.toString()}
+function downloadReport(ext){const form=document.getElementById('reportForm');if(!form.report_type.value){alert('Choose a report type.');return;}if(form.report_type.value==='individual' && form.member_id && !form.member_id.value){alert('Choose a member for the individual report.');return;}let p=params();window.location='{{url_for("contribution_report_xlsx")}}'.replace('export.xlsx','export.'+ext)+'?'+p.toString()}
 toggleMember();
 </script>
 {% endblock %}
