@@ -1035,7 +1035,10 @@ def create_app():
         # V3.2.43: personal contributions and group M-KOBA are separate dashboard balances.
         personal_scope_id = u.member_id if u.member_id else -1
         personal_totals = totals(d, personal_scope_id)
-        personal_contribution_balance = money(personal_totals.share + personal_totals.social)
+        personal_contribution_balance = money(
+            personal_totals.get("share", Decimal("0")) +
+            personal_totals.get("social", Decimal("0"))
+        )
         group_mkoba_balance = selected_mkoba_balance(d)
         loans=Loan.query.filter_by(member_id=scope_member_id).all() if scope_member_id is not None else Loan.query.all()
         mkoba_components=mkoba_balance_components(d, scope_member_id)
