@@ -247,6 +247,24 @@ class ContributionWeekAllocation(db.Model):
     transaction = db.relationship("Transaction")
     member = db.relationship("Member")
 
+class KikobaContributionReallocation(db.Model):
+    """Auditable allocation instruction; does not create a cash or bank movement."""
+    __tablename__ = "kikoba_contribution_reallocation"
+    id = db.Column(db.Integer, primary_key=True)
+    reference = db.Column(db.String(40), unique=True, nullable=False, index=True)
+    member_id = db.Column(db.Integer, nullable=False, index=True)
+    source_period = db.Column(db.String(7), nullable=False, index=True)
+    destination_period = db.Column(db.String(7), nullable=False, index=True)
+    share_amount = db.Column(db.Numeric(14,2), nullable=False, default=0)
+    social_amount = db.Column(db.Numeric(14,2), nullable=False, default=0)
+    reason = db.Column(db.String(1000), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="Recorded")
+    created_by = db.Column(db.Integer, nullable=False)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    reversed_by = db.Column(db.Integer)
+    reversed_at = db.Column(db.DateTime)
+    member = db.relationship("Member", primaryjoin="KikobaContributionReallocation.member_id==Member.id", foreign_keys=[member_id], viewonly=True)
+
 class PortalMessage(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     sender_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
@@ -1320,6 +1338,55 @@ def create_app():
         except Exception as exc:
             db.session.rollback(); flash(f"Monthly contribution upload failed. No rows were posted: {exc}","danger")
         return redirect(url_for("contributions"))
+
+    @app.route("/admin/contribution-reallocation", methods=["GET", "POST"])
+    @roles_required("Administrator")
+    def contribution_reallocation():
+        if request.method == "POST":
+            try:
+                member_id = int(request.form.get("member_id", "0"))
+                member = Member.query.filter_by(id=member_id, active=True).with_for_update().first()
+                if not member: raise ValueError("Select an active member.")
+                source = request.form.get("source_period", "").strip()
+                destination = request.form.get("destination_period", "").strip()
+                for value in (source, destination):
+                    if datetime.strptime(value, "%Y-%m").strftime("%Y-%m") != value: raise ValueError("Select valid contribution months.")
+                if source == destination: raise ValueError("Source and destination months must be different.")
+                share, social = money(request.form.get("share_amount")), money(request.form.get("social_amount"))
+                reason = request.form.get("reason", "").strip()
+                if share < 0 or social < 0 or share + social <= 0: raise ValueError("Enter a positive SHARE and/or SOCIAL amount.")
+                if not reason: raise ValueError("A reason is mandatory.")
+                if request.form.get("confirm") != "yes": raise ValueError("Administrator confirmation is required.")
+                # Available excess is calculated from posted receipts less the period's configured category minimums.
+                source_start = date.fromisoformat(source + "-01")
+                period = ContributionPeriod.query.filter_by(period=source).first()
+                if not period: raise ValueError("The source month has no configured contribution period; no reallocation was recorded.")
+                minimum_total = money(period.minimum_amount or 0)
+                minimum_share = (minimum_total * money(period.share_pct or 0) / Decimal("100")).quantize(CENT)
+                minimum_social = (minimum_total * money(period.social_pct or 0) / Decimal("100")).quantize(CENT)
+                txs = Transaction.query.filter_by(member_id=member.id, status="Posted").filter(Transaction.category.in_(["SHARE", "SOCIAL"])).join(ContributionPeriod, Transaction.period_id == ContributionPeriod.id).filter(ContributionPeriod.period == source).all()
+                # Account for earlier completed reallocations out of this source period.
+                paid_share = sum((money(t.amount) for t in txs if t.category == "SHARE"), Decimal("0"))
+                paid_social = sum((money(t.amount) for t in txs if t.category == "SOCIAL"), Decimal("0"))
+                prior = KikobaContributionReallocation.query.filter_by(member_id=member.id, source_period=source, status="Recorded").all()
+                paid_share -= sum((money(x.share_amount) for x in prior), Decimal("0"))
+                paid_social -= sum((money(x.social_amount) for x in prior), Decimal("0"))
+                available_share = max(Decimal("0"), paid_share - minimum_share)
+                available_social = max(Decimal("0"), paid_social - minimum_social)
+                if share > available_share or social > available_social:
+                    raise ValueError(f"Insufficient eligible excess. Available SHARE: TZS {fmt(available_share)}; SOCIAL: TZS {fmt(available_social)}.")
+                duplicate = KikobaContributionReallocation.query.filter_by(member_id=member.id, source_period=source, destination_period=destination, status="Recorded").first()
+                if duplicate: raise ValueError("An active reallocation already exists for this member and month pair. Reverse it before recording another.")
+                row = KikobaContributionReallocation(reference="REA-" + secrets.token_hex(6).upper(), member_id=member.id,
+                    source_period=source, destination_period=destination, share_amount=share, social_amount=social,
+                    reason=reason, created_by=current_user().id)
+                db.session.add(row); db.session.commit()
+                flash(f"Reallocation instruction {row.reference} recorded in the audit register. No cash or bank transaction was created.", "success")
+            except Exception as exc:
+                db.session.rollback(); flash(str(exc), "danger")
+            return redirect(url_for("contribution_reallocation"))
+        rows = KikobaContributionReallocation.query.order_by(KikobaContributionReallocation.created_at.desc()).limit(250).all()
+        return render_template("contribution_reallocation.html", members=Member.query.filter_by(active=True).order_by(Member.member_no).all(), rows=rows, fmt=fmt)
 
     @app.route("/contributions",methods=["GET","POST"])
     @login_required
