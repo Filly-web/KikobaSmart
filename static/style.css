@@ -252,3 +252,8 @@ html[data-theme="dark"] .quick-grid a,html[data-theme="dark"] .note{background:l
 html[data-theme="dark"] .chat-bubble{background:#20343D;color:#E6F1EF}
 html[data-theme="dark"] .chat-message-outgoing .chat-bubble{background:linear-gradient(110deg,#1D3D52,#1D493F);color:#E6F1EF}
 html[data-theme="dark"] .theme-toggle{background:#20383D;border-color:var(--ks-line);color:#79C8B3}
+
+
+/* Detailed member overdue notices */
+.notification-body { white-space: pre-line; line-height: 1.55; }
+.overdue-notice-body { margin-top: .55rem; padding: 1rem 1.1rem; border: 1px solid #d8e8e2; border-left: 5px solid #d69b36; border-radius: 12px; background: linear-gradient(120deg, #f3f7fb 0%, #eef8f4 100%); color: #243b50 !important; }

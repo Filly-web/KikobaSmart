@@ -1,7 +1,7 @@
 {
   "name": "Kikoba Smart",
   "short_name": "Kikoba",
-  "description": "Kikoba Smart cooperative savings and lending",
+  "description": "Kikoba Smart cooperative savings and lending. Owned and controlled by Kishkwambi Technologies.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

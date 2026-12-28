@@ -1,4 +1,4 @@
-import os, secrets, csv, io, hashlib, re, json, smtplib, ssl
+import os, secrets, csv, io, hashlib, re, json, smtplib, ssl, html
 from datetime import datetime, date, timedelta
 from calendar import monthrange
 from decimal import Decimal, ROUND_HALF_UP
@@ -984,6 +984,21 @@ def create_app():
             try:
                 msg=EmailMessage(); msg["Subject"]=item.subject; msg["From"]=sender
                 msg["To"]=item.recipient_email; msg.set_content(item.body)
+                # Member-facing overdue notices use a branded, responsive HTML layout
+                # while retaining the plain-text alternative for accessibility.
+                if item.category == "Overdue reminder":
+                    safe_body = html.escape(item.body)
+                    html_body = f"""<!doctype html><html><body style="margin:0;background:#eef3f2;font-family:Arial,sans-serif;color:#203044;padding:24px">
+                    <div style="max-width:680px;margin:auto;background:#ffffff;border-radius:16px;overflow:hidden;border:1px solid #dce7e4">
+                    <div style="padding:24px 28px;background:linear-gradient(115deg,#142d4e 0%,#176b78 58%,#26936f 100%);color:#fff">
+                    <div style="font-size:12px;letter-spacing:1.5px;font-weight:bold">VISIONARIES COOPERATIVE</div>
+                    <h1 style="margin:10px 0 4px;font-size:23px">Loan repayment overdue notice</h1>
+                    <div style="font-size:13px;color:#e2f4ee">KIKOBA SMART · Member repayment statement</div></div>
+                    <div style="padding:26px 28px"><div style="background:#fff7e8;border-left:5px solid #e3a43b;border-radius:8px;padding:14px 16px;margin-bottom:18px;color:#684914;font-weight:bold">ACTION REQUIRED · Please review the overdue instalments below and arrange repayment.</div>
+                    <div style="white-space:pre-wrap;line-height:1.65;font-size:14px">{safe_body}</div>
+                    <div style="margin-top:24px;padding:15px;background:#edf7f3;border-radius:9px;color:#245b50;font-size:13px">If you have already paid, please share the payment details with the group Treasurer so the records can be verified and updated. If you are experiencing difficulty, contact the leadership team to discuss a repayment arrangement.</div>
+                    </div><div style="padding:15px 28px;background:#f4f7f8;color:#64748b;font-size:11px">This is an automated account notification from KIKOBA SMART. Please do not ignore an outstanding balance.</div></div></body></html>"""
+                    msg.add_alternative(html_body, subtype="html")
                 if port == 465:
                     with smtplib.SMTP_SSL(host,port,timeout=30,context=ssl.create_default_context()) as server:
                         server.login(username,password); server.send_message(msg)
@@ -1540,19 +1555,34 @@ def create_app():
             already=KikobaNotification.query.filter_by(recipient_member_id=loan.member_id,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first()
             if not already:
                 kikoba_notify(title,body,"Loan reminder",member_id=loan.member_id,target_url="/loans",email=True); queued+=1
-        # Overdue loan instalments are reported once per member per day.
-        overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).all()
+        # Detailed overdue loan statement: send immediately on first overdue day,
+        # then repeat only after two full days have elapsed since the last notice.
+        overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).order_by(LoanInstallment.due_date,LoanInstallment.installment_no).all()
         by_member={}
         for inst in overdue:
-            outstanding=(money(inst.principal_due)-money(inst.principal_paid))+(money(inst.interest_due)-money(inst.interest_paid))
+            principal_out=max(Decimal("0"),money(inst.principal_due)-money(inst.principal_paid))
+            interest_out=max(Decimal("0"),money(inst.interest_due)-money(inst.interest_paid))
+            outstanding=principal_out+interest_out
             if outstanding<=0: continue
             loan=db.session.get(Loan,inst.loan_id)
-            if loan: by_member.setdefault(loan.member_id,[]).append((loan,inst,outstanding))
+            if loan and loan.status not in {"Closed", "Fully Paid", "Cancelled"}:
+                by_member.setdefault(loan.member_id,[]).append((loan,inst,principal_out,interest_out,outstanding))
         for mid,items in by_member.items():
-            title="Overdue loan repayment reminder"
-            if KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first(): continue
-            total=sum((x[2] for x in items),Decimal("0"))
-            kikoba_notify(title,f"You have overdue loan instalments totalling {fmt(total)} TZS. Please contact the group treasurer to arrange payment.","Overdue reminder",member_id=mid,target_url="/overdues",email=True); queued+=1
+            title="Overdue loan repayment statement"
+            last_notice=KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).order_by(KikobaNotification.created_at.desc()).first()
+            if last_notice and (datetime.utcnow()-last_notice.created_at).total_seconds() < 48*60*60:
+                continue
+            member=items[0][0].member
+            total_principal=sum((x[2] for x in items),Decimal("0"))
+            total_interest=sum((x[3] for x in items),Decimal("0"))
+            total_outstanding=total_principal+total_interest
+            oldest=max((today-x[1].due_date).days for x in items)
+            lines=[f"Dear {member.full_name if member else 'Member'},", "", "Our records indicate that one or more loan instalments remain unpaid after their due dates. This is a detailed statement of the outstanding amounts currently recorded in KIKOBA SMART.", "", f"MEMBER: {member.full_name if member else 'Member'}", f"LOAN ACCOUNTS WITH OVERDUE INSTALMENTS: {len(set(x[0].loan_no for x in items))}", f"OVERDUE INSTALMENTS: {len(items)}", f"OLDEST OVERDUE: {oldest} day(s)", "", "OVERDUE INSTALMENT DETAILS", "----------------------------------------------------------------"]
+            for loan,inst,principal_out,interest_out,outstanding in items:
+                lines.extend([f"Loan reference: {loan.loan_no}", f"Instalment: {inst.installment_no} of {loan.installments}", f"Due date: {inst.due_date.strftime('%d %B %Y')}", f"Days overdue: {(today-inst.due_date).days}", f"Principal originally due: TZS {fmt(inst.principal_due)}", f"Principal paid: TZS {fmt(inst.principal_paid)}", f"Principal outstanding: TZS {fmt(principal_out)}", f"Interest originally due: TZS {fmt(inst.interest_due)}", f"Interest paid: TZS {fmt(inst.interest_paid)}", f"Interest outstanding: TZS {fmt(interest_out)}", f"INSTALMENT OUTSTANDING: TZS {fmt(outstanding)}", "----------------------------------------------------------------"])
+            lines.extend(["", "TOTAL OVERDUE SUMMARY", f"Outstanding principal: TZS {fmt(total_principal)}", f"Outstanding interest: TZS {fmt(total_interest)}", f"TOTAL AMOUNT OVERDUE: TZS {fmt(total_outstanding)}", "", "PAYMENT AND FOLLOW-UP", "Please arrange payment of the outstanding amount. If you have already made a payment that is not reflected, provide the payment date, amount and transaction reference to the Treasurer for verification. If you are unable to clear the amount immediately, contact the group leadership to discuss a practical repayment arrangement.", "", "This notice will be repeated every two days while an overdue balance remains. Further reminders will stop once the overdue instalments have been fully settled and the records updated.", "", "Regards,", "VISIONARIES COOPERATIVE – KIKOBA SMART"])
+            body="\n".join(lines)
+            kikoba_notify(title,body,"Overdue reminder",member_id=mid,target_url="/overdues",email=True); queued+=1
         overdue_rows=overdue_obligations(today)
         overdue_by_member={}
         for row in overdue_rows:
@@ -2826,6 +2856,47 @@ def create_app():
         totals["total"]=totals["loan"]+totals["share"]+totals["social"]
         return render_template("overdues.html",rows=rows,summary=summary,totals=totals,as_at=as_at,kind=kind,period=period,
             min_days=min_days,max_days=max_days,members=Member.query.filter_by(active=True).order_by(Member.member_no).all(),selected_member=mid)
+
+    @app.route("/overdues/repush-loan-reminders", methods=["POST"])
+    @roles_required("Administrator")
+    def repush_loan_overdue_reminders():
+        """Manually resend the detailed overdue-loan statement, bypassing the 48-hour schedule."""
+        today=date.today()
+        selected_member=request.form.get("member_id", type=int)
+        overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).order_by(LoanInstallment.due_date,LoanInstallment.installment_no).all()
+        by_member={}
+        for inst in overdue:
+            principal_out=max(Decimal("0"),money(inst.principal_due)-money(inst.principal_paid))
+            interest_out=max(Decimal("0"),money(inst.interest_due)-money(inst.interest_paid))
+            outstanding=principal_out+interest_out
+            if outstanding<=0: continue
+            loan=db.session.get(Loan,inst.loan_id)
+            if not loan or loan.status in {"Closed", "Fully Paid", "Cancelled"}: continue
+            if selected_member and loan.member_id!=selected_member: continue
+            by_member.setdefault(loan.member_id,[]).append((loan,inst,principal_out,interest_out,outstanding))
+
+        if selected_member and not db.session.get(Member,selected_member):
+            abort(404)
+        if not by_member:
+            flash("No outstanding overdue loan instalments were found for the selected scope. No reminders were sent.", "info")
+            return redirect(url_for("overdues",kind="LOAN",member_id=selected_member or ""))
+
+        sent=0
+        for mid,items in by_member.items():
+            member=db.session.get(Member,mid)
+            total_principal=sum((x[2] for x in items),Decimal("0"))
+            total_interest=sum((x[3] for x in items),Decimal("0"))
+            total_outstanding=total_principal+total_interest
+            oldest=max((today-x[1].due_date).days for x in items)
+            lines=[f"Dear {member.full_name if member else 'Member'},", "", "MANUAL OVERDUE REMINDER — issued by the KIKOBA SMART Administrator", "", "Our records indicate that one or more loan instalments remain unpaid after their due dates. Please review the detailed position below.", "", f"MEMBER: {member.full_name if member else 'Member'}", f"MEMBER NUMBER: {member.member_no if member else 'N/A'}", f"LOAN ACCOUNTS WITH OVERDUE INSTALMENTS: {len(set(x[0].loan_no for x in items))}", f"OVERDUE INSTALMENTS: {len(items)}", f"OLDEST OVERDUE: {oldest} day(s)", "", "OVERDUE INSTALMENT DETAILS", "----------------------------------------------------------------"]
+            for loan,inst,principal_out,interest_out,outstanding in items:
+                lines.extend([f"Loan reference: {loan.loan_no}", f"Instalment: {inst.installment_no} of {loan.installments}", f"Due date: {inst.due_date.strftime('%d %B %Y')}", f"Days overdue: {(today-inst.due_date).days}", f"Principal originally due: TZS {fmt(inst.principal_due)}", f"Principal paid: TZS {fmt(inst.principal_paid)}", f"Principal outstanding: TZS {fmt(principal_out)}", f"Interest originally due: TZS {fmt(inst.interest_due)}", f"Interest paid: TZS {fmt(inst.interest_paid)}", f"Interest outstanding: TZS {fmt(interest_out)}", f"INSTALMENT OUTSTANDING: TZS {fmt(outstanding)}", "----------------------------------------------------------------"])
+            lines.extend(["", "TOTAL OVERDUE SUMMARY", f"Outstanding principal: TZS {fmt(total_principal)}", f"Outstanding interest: TZS {fmt(total_interest)}", f"TOTAL AMOUNT OVERDUE: TZS {fmt(total_outstanding)}", "", "PAYMENT AND FOLLOW-UP", "Please arrange payment of the outstanding amount. If payment has already been made but is not reflected, provide the payment date, amount and transaction reference to the Treasurer for verification. If you cannot clear the amount immediately, contact group leadership to discuss a practical repayment arrangement.", "", "This reminder was manually re-issued by the Administrator. The normal automated reminder schedule remains every two days while an overdue balance remains. Further reminders stop once the overdue instalments are fully settled and the records updated.", "", "Regards,", "VISIONARIES COOPERATIVE — KIKOBA SMART"])
+            kikoba_notify("MANUAL RE-ISSUE: Overdue loan repayment statement", "\n".join(lines), "Overdue reminder", member_id=mid, target_url="/overdues?kind=LOAN", email=True, immediate=True)
+            sent+=1
+        db.session.commit()
+        flash(f"Detailed overdue loan reminder re-issued to {sent} member(s). The 48-hour automatic reminder schedule was not changed.", "success")
+        return redirect(url_for("overdues",kind="LOAN",member_id=selected_member or ""))
 
     @app.route("/overdues/export.xlsx")
     @login_required
