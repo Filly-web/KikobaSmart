@@ -1,15 +1,4 @@
-# KIKOBA SMART V3.2.46 – Contribution Reallocation & Alokop-Inspired UI Redesign
-
-Flask-based group savings and loan management portal. Currency: TZS. Production database: PostgreSQL on Render; local development defaults to SQLite.
-
-> Development build: see `DEPLOYMENT_V3_2_46_CONTRIBUTION_REALLOCATION_UI.md` for included work and the outstanding accounting-integration limitations.
-
-## V3.2.46 – Contribution reallocation and visual identity
-- Added an Administrator-only reallocation instruction register with member, source/destination month, independent SHARE/SOCIAL amounts, reason, confirmation and audit history.
-- Applied a shared navy/teal/emerald design identity across the application shell and shared components.
-- The reallocation register is not yet integrated with contribution reporting or weekly obligation calculations; do not treat recorded instructions as applied financial allocations.
-
-## VISIONARIES SMART KIKOBA V3.2
+# VISIONARIES SMART KIKOBA V3.2
 
 Flask-based group savings and loan management portal. Currency: TZS. Production database: PostgreSQL on Render; local development defaults to SQLite.
 

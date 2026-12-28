@@ -166,7 +166,30 @@ html[data-theme="dark"] .chat-message-top small,html[data-theme="dark"] .chat-re
  .message-compose-panel .form-control,.message-compose-panel .form-select{font-size:16px}
 }
 
-
-/* V3.2.46 · Alokop-inspired navy / teal cooperative finance identity */
-:root{--ks-primary:#287F7B;--ks-primary-hover:#206A67;--ks-navy:#17243B;--ks-ink:#243447;--ks-muted:#788797;--ks-bg:#F0F4F7;--ks-surface:#FFFFFF;--ks-line:#E1E8EE;--ks-soft:#E7F3F1;--ks-success:#26866F;--ks-warning:#B7791F;--ks-danger:#C24141;--ks-shadow:0 10px 28px rgba(23,36,59,.065)}
-body,.main-area{background:var(--ks-bg);color:var(--ks-ink)}.sidebar{background:var(--ks-navy)}.brand-icon{background:linear-gradient(145deg,#287F7B,#48A58E)}.side-link{border-radius:10px;margin:2px 10px;padding:10px 12px}.side-link:hover,.side-link:focus{background:#315B91;color:#fff}.top-header{background:#fff;border-bottom:1px solid var(--ks-line)}.top-header strong,.page-title,.panel h5{color:var(--ks-navy)}.metric-card,.panel,.login-card{border:1px solid var(--ks-line);border-radius:16px;box-shadow:var(--ks-shadow)}.btn-primary{background:var(--ks-primary);border-color:var(--ks-primary)}.btn-primary:hover,.btn-primary:focus{background:var(--ks-primary-hover);border-color:var(--ks-primary-hover)}.form-control:focus,.form-select:focus{border-color:#48A58E;box-shadow:0 0 0 .2rem rgba(40,127,123,.14)}.welcome-banner,.greeting-banner{background:linear-gradient(115deg,#17243B 0%,#287F7B 62%,#48A58E 100%);color:#fff;border-radius:18px}.reallocation-panel{padding:1.35rem}.reallocation-icon{display:grid;place-items:center;width:48px;height:48px;border-radius:14px;background:#E7F3F1;color:#287F7B;font-size:26px;font-weight:700}.table thead th{color:#526579;background:#F5F8FA;border-bottom-color:var(--ks-line)}.mobile-bottom-nav{border-color:var(--ks-line)}
+/* V3.2.46 – Alokop-inspired teal/green operations palette with UTT royal-blue accents */
+:root{
+ --ks-primary:#176B87;--ks-primary-hover:#12556C;--ks-navy:#14243B;
+ --ks-ink:#172B3A;--ks-muted:#687D89;--ks-bg:#F1F5F7;--ks-surface:#FFFFFF;
+ --ks-line:#DDE7E9;--ks-soft:#E6F3F1;--ks-success:#16856F;
+ --ks-warning:#C58B2A;--ks-danger:#C84B55;
+ --ks-shadow:0 9px 26px rgba(20,55,65,.07);
+}
+body,.main-area{background:linear-gradient(135deg,#F3F7F8 0%,#EDF4F3 100%);color:var(--ks-ink)}
+.sidebar{background:linear-gradient(180deg,#14243B 0%,#173B4A 52%,#176B67 100%)}
+.brand-icon{background:linear-gradient(145deg,#D8A84E,#F2C875);color:#173B4A}
+.side-link:hover,.side-link:focus{background:linear-gradient(90deg,#FFFFFF20,#FFFFFF0A);color:#fff}
+.side-link.active{background:linear-gradient(90deg,#176B87,#218C7A);color:#fff;box-shadow:inset 3px 0 #E7BD62}
+.top-header{background:rgba(255,255,255,.94);backdrop-filter:blur(12px);border-color:var(--ks-line)}
+.metric-card,.panel,.login-card{border-radius:17px;box-shadow:var(--ks-shadow)}
+.metric-card{border-top:3px solid #2C9B89}
+.page-title,.panel h5{color:#142F43}
+.btn-primary{background:linear-gradient(110deg,#176B87,#218C7A);border-color:#176B87}
+.btn-primary:hover,.btn-primary:focus{background:#12556C;border-color:#12556C}
+.quick-grid a{background:#EAF5F3;border-color:#D3E9E4;color:#176B67}
+.note{background:#EAF5F3;border-left-color:#218C7A;color:#244B50}
+.status{background:#E3F3EE;color:#14765F}
+html[data-theme="dark"]{--ks-primary:#4BAA9B;--ks-primary-hover:#328D80;--ks-bg:#101C22;--ks-surface:#172832;--ks-line:#2A4149;--ks-soft:#1D3B3B;--ks-ink:#E5F0F0;--ks-muted:#A2B8B9;--ks-shadow:0 9px 26px rgba(0,0,0,.22)}
+html[data-theme="dark"] body,html[data-theme="dark"] .main-area{background:#101C22;color:var(--ks-ink)}
+html[data-theme="dark"] .sidebar{background:linear-gradient(180deg,#0C1727,#123D43 65%,#145B54)}
+html[data-theme="dark"] .top-header,html[data-theme="dark"] .metric-card,html[data-theme="dark"] .panel,html[data-theme="dark"] .login-card,html[data-theme="dark"] .mobile-bottom-nav{background:var(--ks-surface);border-color:var(--ks-line);color:var(--ks-ink)}
+html[data-theme="dark"] .page-title,html[data-theme="dark"] .panel h5,html[data-theme="dark"] .metric-value{color:#E5F0F0}

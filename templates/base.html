@@ -48,13 +48,13 @@
     {% endif %}
     {% if user.role=='Administrator' %}
     <div class="side-caption" data-i18n="administration">ADMINISTRATION</div>
-    <a class="side-link" href="{{url_for('contribution_reallocation')}}"><span class="nav-symbol">⇄</span><span>Contribution reallocation</span></a>
     <a class="side-link" href="{{url_for('users')}}"><span class="nav-symbol">⚙</span><span data-i18n="userControl">User control</span></a>
     <a class="side-link" href="{{url_for('settings')}}"><span class="nav-symbol">☷</span><span data-i18n="groupSettings">Group settings</span></a>
     <a class="side-link" href="{{url_for('loan_opening_reviews')}}"><span class="nav-symbol">✓</span><span data-i18n="importReviews">Import reviews</span></a>
     <a class="side-link" href="{{url_for('clear_loans')}}"><span class="nav-symbol">⌫</span><span data-i18n="clearLoans">Clear loans</span></a>
     <a class="side-link" href="{{url_for('loan_reconciliation')}}"><span class="nav-symbol">⇄</span><span data-i18n="loanReconciliation">Loan reconciliation</span></a>
     <a class="side-link" href="{{url_for('clear_monthly_entries')}}"><span class="nav-symbol">▤</span><span data-i18n="clearMonthlyEntries">Clear monthly entries</span></a>
+    <a class="side-link" href="{{url_for('contribution_reallocation')}}"><span class="nav-symbol">⇄</span><span>Contribution reallocation</span></a>
     <a class="side-link admin-danger" href="{{url_for('reset_operational_data')}}"><span class="nav-symbol">⌫</span><span data-i18n="clearAllRecords">Clear all records</span></a>
     {% endif %}
     <div class="sidebar-bottom">

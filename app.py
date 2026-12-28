@@ -247,23 +247,19 @@ class ContributionWeekAllocation(db.Model):
     transaction = db.relationship("Transaction")
     member = db.relationship("Member")
 
-class KikobaContributionReallocation(db.Model):
-    """Auditable allocation instruction; does not create a cash or bank movement."""
-    __tablename__ = "kikoba_contribution_reallocation"
+class OpeningContributionAllocation(db.Model):
+    """Month attribution of cumulative opening SHARE/SOCIAL balances; does not alter ledger cash."""
+    __tablename__ = "kikoba_opening_contribution_allocation"
     id = db.Column(db.Integer, primary_key=True)
-    reference = db.Column(db.String(40), unique=True, nullable=False, index=True)
-    member_id = db.Column(db.Integer, nullable=False, index=True)
-    source_period = db.Column(db.String(7), nullable=False, index=True)
-    destination_period = db.Column(db.String(7), nullable=False, index=True)
-    share_amount = db.Column(db.Numeric(14,2), nullable=False, default=0)
-    social_amount = db.Column(db.Numeric(14,2), nullable=False, default=0)
-    reason = db.Column(db.String(1000), nullable=False)
-    status = db.Column(db.String(20), nullable=False, default="Recorded")
-    created_by = db.Column(db.Integer, nullable=False)
-    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
-    reversed_by = db.Column(db.Integer)
-    reversed_at = db.Column(db.DateTime)
-    member = db.relationship("Member", primaryjoin="KikobaContributionReallocation.member_id==Member.id", foreign_keys=[member_id], viewonly=True)
+    opening_balance_id = db.Column(db.Integer, db.ForeignKey("opening_balance.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_id = db.Column(db.Integer, db.ForeignKey("member.id"), nullable=False, index=True)
+    period = db.Column(db.String(7), nullable=False, index=True)
+    category = db.Column(db.String(20), nullable=False)
+    amount = db.Column(db.Numeric(14,2), nullable=False)
+    created_by = db.Column(db.Integer, db.ForeignKey("user.id"))
+    created_at = db.Column(db.DateTime, default=datetime.utcnow, nullable=False)
+    opening_balance = db.relationship("OpeningBalance")
+    member = db.relationship("Member")
 
 class PortalMessage(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -932,7 +928,11 @@ def contribution_weekly_paid(member, period, category, week_no):
         tx_week = min(4, ((tx.transaction_date.day - 1) // 7) + 1)
         if not has_alloc and tx_week == week_no:
             paid += money(tx.amount)
-    return paid
+    opening_paid = (db.session.query(func.coalesce(func.sum(OpeningContributionAllocation.amount), 0))
+        .filter(OpeningContributionAllocation.member_id == member.id,
+                OpeningContributionAllocation.period == period,
+                OpeningContributionAllocation.category == category).scalar())
+    return paid + money(opening_paid or 0)
 
 
 def create_app():
@@ -1338,55 +1338,6 @@ def create_app():
         except Exception as exc:
             db.session.rollback(); flash(f"Monthly contribution upload failed. No rows were posted: {exc}","danger")
         return redirect(url_for("contributions"))
-
-    @app.route("/admin/contribution-reallocation", methods=["GET", "POST"])
-    @roles_required("Administrator")
-    def contribution_reallocation():
-        if request.method == "POST":
-            try:
-                member_id = int(request.form.get("member_id", "0"))
-                member = Member.query.filter_by(id=member_id, active=True).with_for_update().first()
-                if not member: raise ValueError("Select an active member.")
-                source = request.form.get("source_period", "").strip()
-                destination = request.form.get("destination_period", "").strip()
-                for value in (source, destination):
-                    if datetime.strptime(value, "%Y-%m").strftime("%Y-%m") != value: raise ValueError("Select valid contribution months.")
-                if source == destination: raise ValueError("Source and destination months must be different.")
-                share, social = money(request.form.get("share_amount")), money(request.form.get("social_amount"))
-                reason = request.form.get("reason", "").strip()
-                if share < 0 or social < 0 or share + social <= 0: raise ValueError("Enter a positive SHARE and/or SOCIAL amount.")
-                if not reason: raise ValueError("A reason is mandatory.")
-                if request.form.get("confirm") != "yes": raise ValueError("Administrator confirmation is required.")
-                # Available excess is calculated from posted receipts less the period's configured category minimums.
-                source_start = date.fromisoformat(source + "-01")
-                period = ContributionPeriod.query.filter_by(period=source).first()
-                if not period: raise ValueError("The source month has no configured contribution period; no reallocation was recorded.")
-                minimum_total = money(period.minimum_amount or 0)
-                minimum_share = (minimum_total * money(period.share_pct or 0) / Decimal("100")).quantize(CENT)
-                minimum_social = (minimum_total * money(period.social_pct or 0) / Decimal("100")).quantize(CENT)
-                txs = Transaction.query.filter_by(member_id=member.id, status="Posted").filter(Transaction.category.in_(["SHARE", "SOCIAL"])).join(ContributionPeriod, Transaction.period_id == ContributionPeriod.id).filter(ContributionPeriod.period == source).all()
-                # Account for earlier completed reallocations out of this source period.
-                paid_share = sum((money(t.amount) for t in txs if t.category == "SHARE"), Decimal("0"))
-                paid_social = sum((money(t.amount) for t in txs if t.category == "SOCIAL"), Decimal("0"))
-                prior = KikobaContributionReallocation.query.filter_by(member_id=member.id, source_period=source, status="Recorded").all()
-                paid_share -= sum((money(x.share_amount) for x in prior), Decimal("0"))
-                paid_social -= sum((money(x.social_amount) for x in prior), Decimal("0"))
-                available_share = max(Decimal("0"), paid_share - minimum_share)
-                available_social = max(Decimal("0"), paid_social - minimum_social)
-                if share > available_share or social > available_social:
-                    raise ValueError(f"Insufficient eligible excess. Available SHARE: TZS {fmt(available_share)}; SOCIAL: TZS {fmt(available_social)}.")
-                duplicate = KikobaContributionReallocation.query.filter_by(member_id=member.id, source_period=source, destination_period=destination, status="Recorded").first()
-                if duplicate: raise ValueError("An active reallocation already exists for this member and month pair. Reverse it before recording another.")
-                row = KikobaContributionReallocation(reference="REA-" + secrets.token_hex(6).upper(), member_id=member.id,
-                    source_period=source, destination_period=destination, share_amount=share, social_amount=social,
-                    reason=reason, created_by=current_user().id)
-                db.session.add(row); db.session.commit()
-                flash(f"Reallocation instruction {row.reference} recorded in the audit register. No cash or bank transaction was created.", "success")
-            except Exception as exc:
-                db.session.rollback(); flash(str(exc), "danger")
-            return redirect(url_for("contribution_reallocation"))
-        rows = KikobaContributionReallocation.query.order_by(KikobaContributionReallocation.created_at.desc()).limit(250).all()
-        return render_template("contribution_reallocation.html", members=Member.query.filter_by(active=True).order_by(Member.member_no).all(), rows=rows, fmt=fmt)
 
     @app.route("/contributions",methods=["GET","POST"])
     @login_required
@@ -1866,6 +1817,89 @@ def create_app():
         except Exception as e:
             db.session.rollback(); flash(str(e),"danger")
         return redirect(url_for("loan_applications"))
+
+    @app.route("/contributions/reallocate", methods=["GET", "POST"])
+    @roles_required("Administrator")
+    def contribution_reallocation():
+        if request.method == "POST":
+            try:
+                source_type = (request.form.get("source_type") or "receipt").strip()
+                member_id = int(request.form.get("member_id"))
+                category = (request.form.get("category") or "").upper()
+                source_period = request.form.get("source_period", "").strip()
+                target_period = request.form.get("target_period", "").strip()
+                amount = money(request.form.get("amount"))
+                if category not in {"SHARE", "SOCIAL"} or amount <= 0 or source_period == target_period:
+                    raise ValueError("Select SHARE or SOCIAL, enter a positive amount and choose different months.")
+                for period_value in (source_period, target_period):
+                    date.fromisoformat(period_value + "-01")
+                if source_type == "opening":
+                    approved_batches = OpeningBatch.query.filter_by(status="Approved").all()
+                    balances = (OpeningBalance.query.join(OpeningBatch, OpeningBalance.batch_id == OpeningBatch.id)
+                        .filter(OpeningBalance.member_id == member_id, OpeningBatch.status == "Approved").all())
+                    balance_total = sum((money(getattr(b, "share" if category == "SHARE" else "social")) for b in balances), Decimal("0"))
+                    current = (db.session.query(func.coalesce(func.sum(OpeningContributionAllocation.amount), 0))
+                        .filter(OpeningContributionAllocation.member_id == member_id,
+                                OpeningContributionAllocation.category == category,
+                                OpeningContributionAllocation.period == source_period).scalar())
+                    # First-time opening attribution defaults to October 2026; initialize once from the approved opening balance.
+                    if not OpeningContributionAllocation.query.filter_by(member_id=member_id, category=category).first():
+                        if source_period != "2026-10":
+                            raise ValueError("Opening SHARE/SOCIAL balances are initially attributed to October 2026. Reallocate from October first.")
+                        remaining = balance_total
+                        for b in balances:
+                            val = money(getattr(b, "share" if category == "SHARE" else "social"))
+                            if val:
+                                db.session.add(OpeningContributionAllocation(opening_balance_id=b.id, member_id=member_id, period="2026-10", category=category, amount=val, created_by=current_user().id))
+                        db.session.flush()
+                        current = balance_total
+                    if money(current or 0) < amount:
+                        raise ValueError(f"Only TZS {fmt(current or 0)} is available in the selected opening month.")
+                    source_rows = (OpeningContributionAllocation.query.filter_by(member_id=member_id, category=category, period=source_period)
+                        .order_by(OpeningContributionAllocation.id.asc()).all())
+                    left = amount
+                    for row in source_rows:
+                        take = min(money(row.amount), left)
+                        if not take: continue
+                        row.amount = money(row.amount) - take
+                        dest = OpeningContributionAllocation.query.filter_by(opening_balance_id=row.opening_balance_id, member_id=member_id, category=category, period=target_period).first()
+                        if dest: dest.amount = money(dest.amount) + take
+                        else: db.session.add(OpeningContributionAllocation(opening_balance_id=row.opening_balance_id, member_id=member_id, category=category, period=target_period, amount=take, created_by=current_user().id))
+                        left -= take
+                        if left <= 0: break
+                    if left > 0: raise ValueError("Unable to allocate the full opening amount; no changes were saved.")
+                else:
+                    source_date = date.fromisoformat(source_period + "-01")
+                    source_end = date(source_date.year, source_date.month, monthrange(source_date.year, source_date.month)[1])
+                    receipts = (Transaction.query.filter_by(member_id=member_id, category=category, status="Posted")
+                        .filter(Transaction.period_id.isnot(None)).all())
+                    receipts = [tx for tx in receipts if tx.period and tx.period.period == source_period]
+                    available = sum((money(tx.amount) for tx in receipts), Decimal("0"))
+                    if available < amount:
+                        raise ValueError(f"Only TZS {fmt(available)} is available in posted receipts for {source_period}.")
+                    # Move whole receipts only: never split a posted transaction or change its accounting date.
+                    left = amount
+                    for tx in receipts:
+                        if money(tx.amount) > left:
+                            continue
+                        dest_period = ContributionPeriod.query.filter_by(period=target_period).first()
+                        if not dest_period:
+                            dest_period = ContributionPeriod(period=target_period, financial_year=f"{target_period[:4]}/{int(target_period[:4])+1}")
+                            db.session.add(dest_period); db.session.flush()
+                        tx.period_id = dest_period.id
+                        for alloc in ContributionWeekAllocation.query.filter_by(transaction_id=tx.id).all(): alloc.period = target_period
+                        left -= money(tx.amount)
+                        if left == 0: break
+                    if left > 0:
+                        raise ValueError("The requested amount cannot be moved exactly using whole posted receipts. Select an amount equal to one or more complete receipts.")
+                db.session.commit()
+                flash(f"Successfully reallocated TZS {fmt(amount)} {category} from {source_period} to {target_period}.", "success")
+            except Exception as e:
+                db.session.rollback(); flash(f"Reallocation not completed: {e}", "danger")
+            return redirect(url_for("contribution_reallocation"))
+        members = Member.query.order_by(Member.member_no).all()
+        history = (OpeningContributionAllocation.query.order_by(OpeningContributionAllocation.created_at.desc()).limit(100).all())
+        return render_template("contribution_reallocation.html", members=members, history=history)
 
     @app.route("/opening",methods=["GET","POST"])
     @roles_required("Administrator","Chairman","Accountant")
@@ -2717,13 +2751,25 @@ def create_app():
                         ),
                     ).all())
                 monthly_paid = sum((money(tx.amount) for tx in month_receipts), Decimal("0"))
+                opening_alloc_query = OpeningContributionAllocation.query.filter_by(
+                    member_id=m.id, category=cat, period=period)
+                opening_alloc_rows = opening_alloc_query.all()
+                opening_paid = sum((money(a.amount) for a in opening_alloc_rows), Decimal("0"))
+                # Until an administrator reallocates it, the cumulative opening balance
+                # is attributed to October 2026 (not treated as a November receipt).
+                if period == "2026-10" and not OpeningContributionAllocation.query.filter_by(member_id=m.id, category=cat).first():
+                    opening_rows = (OpeningBalance.query.join(OpeningBatch, OpeningBalance.batch_id == OpeningBatch.id)
+                        .filter(OpeningBalance.member_id == m.id, OpeningBatch.status == "Approved").all())
+                    field = "share" if cat == "SHARE" else "social"
+                    opening_paid = sum((money(getattr(ob, field)) for ob in opening_rows), Decimal("0"))
+                monthly_paid += opening_paid
                 weekly_paid = (monthly_paid / Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
                 weekly_base=(minimums[cat]/Decimal("4")).quantize(CENT, rounding=ROUND_HALF_UP)
                 for wk in range(1,5):
                     due=(minimums[cat]-(weekly_base*Decimal("3")) if wk==4 else weekly_base) if contribution_active else Decimal("0")
                     due_day=[7,14,21,month_end.day][wk-1]
                     due_date=date(month_start.year,month_start.month,min(due_day,month_end.day))
-                    paid=weekly_paid if contribution_active else Decimal("0")
+                    paid=weekly_paid
                     if m.joined_on and due_date < m.joined_on:
                         due=Decimal("0"); paid=Decimal("0")
                     outstanding=max(Decimal("0"),due-paid)
@@ -3436,7 +3482,8 @@ def create_app():
     def init_kikoba_notifications():
         """Create only new Kikoba-owned approval/notification tables; never alter shared tables."""
         tables=[KikobaPendingContribution.__table__,KikobaNotification.__table__,
-            KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__,KikobaNotificationRecipient.__table__]
+            KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__,KikobaNotificationRecipient.__table__,
+            OpeningContributionAllocation.__table__]
         db.metadata.create_all(bind=db.engine,tables=tables,checkfirst=True)
         ensure_kikoba_email_templates(); db.session.commit()
         print("Created/verified only Kikoba pending-contribution and notification tables; default templates ensured.")
