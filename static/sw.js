@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kikoba-static-v2-royal-blue';
+const CACHE_NAME = 'kikoba-static-v3-2-48-blue-green';
 self.addEventListener('install', event => { self.skipWaiting(); });
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {

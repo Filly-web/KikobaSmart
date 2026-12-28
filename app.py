@@ -594,6 +594,22 @@ def overdue_obligations(as_at=None, member_id=None):
             key = (tx.member_id, allocated_period, tx.category)
             paid_by_month[key] = paid_by_month.get(key, Decimal("0")) + money(tx.amount)
 
+        # Opening balances reallocated by an administrator are also valid
+        # contribution credits for the month to which they are attributed.
+        # The previous overdue calculation omitted these rows, causing the
+        # weekly status to show a credit while the overdue report still showed
+        # the same obligation as unpaid. Keep them separate from transactions
+        # so an opening allocation is never double-counted as cash received.
+        opening_allocations = (OpeningContributionAllocation.query
+            .filter(OpeningContributionAllocation.member_id.in_(member_ids),
+                    OpeningContributionAllocation.period >= contribution_start.strftime("%Y-%m"),
+                    OpeningContributionAllocation.period <= as_at.strftime("%Y-%m"),
+                    OpeningContributionAllocation.category.in_(["SHARE", "SOCIAL"]))
+            .all())
+        for allocation in opening_allocations:
+            key = (allocation.member_id, allocation.period, allocation.category)
+            paid_by_month[key] = paid_by_month.get(key, Decimal("0")) + money(allocation.amount)
+
         month_cursor = contribution_start
         last_month = date(as_at.year, as_at.month, 1)
         while month_cursor <= last_month:
