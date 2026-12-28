@@ -40,3 +40,16 @@ def test_overdue_register_supports_month_and_duration_filters():
     assert "def filter_overdue_rows" in APP
     assert "min_days" in OVERDUE and "max_days" in OVERDUE
     assert "period" in OVERDUE
+
+
+def test_admin_overdue_repush_supports_all_or_one_member_and_immediate_delivery():
+    assert 'name="member_id"' in OVERDUE
+    assert "All members with overdue loan instalments" in OVERDUE
+    assert "force_email=True" in APP
+    assert "delivery_result=deliver_immediate_kikoba_emails()" in APP
+    assert "email sent immediately" in APP.lower()
+
+
+def test_verified_linked_login_email_is_used_when_member_email_setting_is_not_eligible():
+    assert "if setting and setting.enabled and setting.verified and setting.email" in APP
+    assert 'target_type="user",target_id=linked_user.id' in APP

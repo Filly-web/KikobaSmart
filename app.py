@@ -358,18 +358,19 @@ def ensure_kikoba_email_templates():
 
 def _notification_email(target_type, target_id):
     setting=KikobaNotificationRecipient.query.filter_by(target_type=target_type,target_id=target_id).first()
-    # Member-facing events may use the email maintained on the linked login account.
-    # This keeps one administrator-maintained address per user while preserving
-    # the separate member-recipient option for members without portal logins.
-    if not setting and target_type == "member":
-        linked_user = User.query.filter_by(member_id=target_id, active=True).order_by(User.id).first()
-        if linked_user:
-            setting=KikobaNotificationRecipient.query.filter_by(target_type="user",target_id=linked_user.id).first()
-    if not setting or not setting.enabled or not setting.verified:
-        return None, None
-    return setting, setting.email
+    # Prefer an eligible member-specific address. If it is missing, disabled or
+    # unverified, fall back to the verified address on the linked active login.
+    if setting and setting.enabled and setting.verified and setting.email:
+        return setting, setting.email
+    if target_type == "member":
+        linked_users=User.query.filter_by(member_id=target_id, active=True).order_by(User.id).all()
+        for linked_user in linked_users:
+            linked_setting=KikobaNotificationRecipient.query.filter_by(target_type="user",target_id=linked_user.id).first()
+            if linked_setting and linked_setting.enabled and linked_setting.verified and linked_setting.email:
+                return linked_setting, linked_setting.email
+    return None, None
 
-def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None, immediate=False):
+def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None, immediate=False, force_email=False):
     if user_id or member_id:
         db.session.add(KikobaNotification(recipient_user_id=user_id, recipient_member_id=member_id,
             title=title, body=body, category=category, target_url=target_url))
@@ -384,7 +385,7 @@ def kikoba_notify(title, body, category="General", member_id=None, user_id=None,
     if setting.categories_json:
         try: categories=json.loads(setting.categories_json)
         except Exception: categories=["all"]
-        if "all" not in categories and category not in categories:
+        if not force_email and "all" not in categories and category not in categories:
             return
     subject, email_body = title, body
     if template_key:
@@ -2892,10 +2893,22 @@ def create_app():
             for loan,inst,principal_out,interest_out,outstanding in items:
                 lines.extend([f"Loan reference: {loan.loan_no}", f"Instalment: {inst.installment_no} of {loan.installments}", f"Due date: {inst.due_date.strftime('%d %B %Y')}", f"Days overdue: {(today-inst.due_date).days}", f"Principal originally due: TZS {fmt(inst.principal_due)}", f"Principal paid: TZS {fmt(inst.principal_paid)}", f"Principal outstanding: TZS {fmt(principal_out)}", f"Interest originally due: TZS {fmt(inst.interest_due)}", f"Interest paid: TZS {fmt(inst.interest_paid)}", f"Interest outstanding: TZS {fmt(interest_out)}", f"INSTALMENT OUTSTANDING: TZS {fmt(outstanding)}", "----------------------------------------------------------------"])
             lines.extend(["", "TOTAL OVERDUE SUMMARY", f"Outstanding principal: TZS {fmt(total_principal)}", f"Outstanding interest: TZS {fmt(total_interest)}", f"TOTAL AMOUNT OVERDUE: TZS {fmt(total_outstanding)}", "", "PAYMENT AND FOLLOW-UP", "Please arrange payment of the outstanding amount. If payment has already been made but is not reflected, provide the payment date, amount and transaction reference to the Treasurer for verification. If you cannot clear the amount immediately, contact group leadership to discuss a practical repayment arrangement.", "", "This reminder was manually re-issued by the Administrator. The normal automated reminder schedule remains every two days while an overdue balance remains. Further reminders stop once the overdue instalments are fully settled and the records updated.", "", "Regards,", "VISIONARIES COOPERATIVE — KIKOBA SMART"])
-            kikoba_notify("MANUAL RE-ISSUE: Overdue loan repayment statement", "\n".join(lines), "Overdue reminder", member_id=mid, target_url="/overdues?kind=LOAN", email=True, immediate=True)
+            kikoba_notify("MANUAL RE-ISSUE: Overdue loan repayment statement", "\n".join(lines), "Overdue reminder", member_id=mid, target_url="/overdues?kind=LOAN", email=True, immediate=True, force_email=True)
             sent+=1
+        # Commit the notification and outbox rows before attempting SMTP delivery.
+        manual_delivery_ids=list(db.session.info.get("kikoba_immediate_email_ids", []))
         db.session.commit()
-        flash(f"Detailed overdue loan reminder re-issued to {sent} member(s). The 48-hour automatic reminder schedule was not changed.", "success")
+        delivery_result=deliver_immediate_kikoba_emails()
+        queued=KikobaEmailDelivery.query.filter(KikobaEmailDelivery.id.in_(manual_delivery_ids),KikobaEmailDelivery.status=="Queued").count() if manual_delivery_ids else 0
+        failed=delivery_result.get("failed",0)
+        if delivery_result.get("sent",0):
+            flash(f"Detailed overdue reminder re-issued to {sent} member(s). Email sent immediately to {delivery_result['sent']} verified recipient(s). The 48-hour automatic schedule was not changed.", "success")
+        elif failed:
+            flash(f"In-app reminder re-issued to {sent} member(s), but {failed} email delivery attempt(s) failed. Check Email Delivery Logs for the SMTP error and retry after correcting it.", "warning")
+        elif queued:
+            flash(f"In-app reminder re-issued to {sent} member(s). {queued} email(s) remain queued for the email worker; check Email Delivery Logs.", "warning")
+        else:
+            flash(f"In-app reminder re-issued to {sent} member(s), but no eligible verified email recipient was found. Check the member's notification email settings.", "warning")
         return redirect(url_for("overdues",kind="LOAN",member_id=selected_member or ""))
 
     @app.route("/overdues/export.xlsx")
