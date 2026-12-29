@@ -1,0 +1,59 @@
+{% extends "base.html" %}{% block title %}Bank Reconciliation | CETTP{% endblock %}
+{% block content %}
+<style>
+.recon-home{--rh-ink:#183b2d;--rh-muted:#718078;--rh-line:#e2e9e4;--rh-soft:#f3f7f3;color:#20372c}
+.recon-home .rh-head{display:flex;justify-content:space-between;align-items:flex-end;gap:1rem;margin-bottom:1.35rem}
+.recon-home .rh-kicker{font-size:.72rem;font-weight:800;letter-spacing:.13em;color:#78877e;text-transform:uppercase}
+.recon-home .rh-title{font-size:clamp(1.65rem,3vw,2.15rem);font-weight:750;letter-spacing:-.045em;color:var(--rh-ink);margin:.2rem 0 .35rem}
+.recon-home .rh-sub{color:var(--rh-muted);max-width:650px;margin:0}
+.recon-home .rh-panel,.recon-home .rh-stat{background:#fff;border:1px solid var(--rh-line);border-radius:17px;box-shadow:0 5px 18px rgba(28,62,43,.035)}
+.recon-home .rh-stat{padding:1.05rem 1.15rem;height:100%;position:relative;overflow:hidden}
+.recon-home .rh-stat:after{content:"";position:absolute;right:-18px;top:-22px;width:74px;height:74px;border-radius:50%;background:#f1f7f2}
+.recon-home .rh-stat-label{font-size:.82rem;color:#718078;position:relative;z-index:1}
+.recon-home .rh-stat-value{font-size:1.85rem;line-height:1.2;font-weight:750;letter-spacing:-.04em;color:#203d30;margin-top:.35rem;position:relative;z-index:1}
+.recon-home .rh-stat-foot{font-size:.72rem;color:#829087;margin-top:.3rem;position:relative;z-index:1}
+.recon-home .rh-panel{padding:1.2rem 1.25rem}
+.recon-home .rh-panel-title{font-weight:750;color:#233d30;margin:0;font-size:1rem}
+.recon-home .rh-panel-sub{font-size:.82rem;color:#819087;margin:.25rem 0 0}
+.recon-home .rh-toolbar{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-bottom:1rem}
+.recon-home .rh-table{margin:0;--bs-table-bg:transparent}
+.recon-home .rh-table thead th{font-size:.7rem;text-transform:uppercase;letter-spacing:.07em;color:#7a8980;font-weight:750;border-bottom:1px solid var(--rh-line);padding:.8rem .7rem;white-space:nowrap}
+.recon-home .rh-table tbody td{padding:.9rem .7rem;border-color:#edf1ed;vertical-align:middle;font-size:.86rem}
+.recon-home .rh-account-icon{display:inline-flex;width:37px;height:37px;align-items:center;justify-content:center;border-radius:12px;background:#edf5ef;color:#326a4c;margin-right:.65rem}
+.recon-home .rh-account-name{font-weight:700;color:#263d31}
+.recon-home .rh-account-code{font-size:.74rem;color:#829087;margin-top:.12rem}
+.recon-home .rh-pill{border-radius:999px;padding:.38rem .65rem;font-size:.72rem;font-weight:700;display:inline-flex;align-items:center;gap:.35rem}
+.recon-home .rh-good{background:#eaf6ee;color:#267044}.recon-home .rh-warn{background:#fff4df;color:#98620c}.recon-home .rh-bad{background:#fdeeee;color:#a23b3b}.recon-home .rh-neutral{background:#eef2f0;color:#64736a}
+.recon-home .rh-attention{background:#f0f6f1;border:1px solid #e4eee5;border-radius:13px;padding:.9rem;margin-bottom:.7rem}
+.recon-home .rh-attention:last-child{margin-bottom:0}
+.recon-home .rh-attention strong{font-size:.85rem;color:#294637}.recon-home .rh-attention small{display:block;color:#718078;margin-top:.2rem;line-height:1.45}
+.recon-home .form-control,.recon-home .btn{border-radius:10px}
+@media(max-width:767px){.recon-home .rh-head{align-items:flex-start;flex-direction:column}.recon-home .rh-panel{padding:1rem}.recon-home .rh-table{min-width:760px}}
+</style>
+<div class="recon-home">
+  <div class="rh-head">
+    <div><div class="rh-kicker">Finance</div><h1 class="rh-title">Bank Reconciliation</h1></div>
+    <form method="get" class="d-flex align-items-end gap-2"><div><label class="form-label small text-muted mb-1">Reconciliation period</label><input class="form-control" type="month" name="month" value="{{ month }}"></div><button class="btn btn-success" style="background:#286747;border-color:#286747">View period</button></form>
+  </div>
+  <div class="row g-3 mb-4">
+    <div class="col-6 col-xl-3"><div class="rh-stat"><div class="rh-stat-label">Unmatched transactions</div><div class="rh-stat-value">{{ stats.unmatched }}</div><div class="rh-stat-foot"></div></div></div>
+    <div class="col-6 col-xl-3"><div class="rh-stat"><div class="rh-stat-label">Suggested matches</div><div class="rh-stat-value">{{ stats.suggested }}</div><div class="rh-stat-foot"></div></div></div>
+    <div class="col-6 col-xl-3"><div class="rh-stat"><div class="rh-stat-label">Matched lines</div><div class="rh-stat-value">{{ stats.match_rate }}%</div><div class="rh-stat-foot">{{ stats.matched }} of {{ stats.transactions }} imported lines</div></div></div>
+    <div class="col-6 col-xl-3"><div class="rh-stat"><div class="rh-stat-label">Open exceptions</div><div class="rh-stat-value">{{ stats.open_exceptions }}</div><div class="rh-stat-foot"></div></div></div>
+  </div>
+  <div class="row g-3">
+    <div class="col-xl-8"><section class="rh-panel h-100">
+      <div class="rh-toolbar"><div><h2 class="rh-panel-title">Accounts</h2></div><div class="d-flex gap-2 align-items-center"><span class="rh-pill rh-neutral">{{ stats.accounts }} active accounts</span>{% if session.get('is_admin') %}<form method="post" action="{{ url_for('bank_recon_seed') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-success"> <i class="bi bi-plus-circle me-1"></i>Set up accounts</button></form>{% endif %}</div></div>
+      <div class="table-responsive"><table class="table rh-table align-middle"><thead><tr><th>Account</th><th>Account number</th><th>Responsible officer</th><th>Period status</th><th class="text-end">Action</th></tr></thead><tbody>
+      {% for a in accounts %}{% set p=period_map.get(a.id) %}<tr><td><div class="d-flex align-items-center"><span class="rh-account-icon"><i class="bi bi-bank"></i></span><div><div class="rh-account-name">{{ a.account_name }}</div><div class="rh-account-code">{{ a.account_code }}</div></div></div></td><td>{{ a.account_number or '—' }}</td><td>{{ a.responsible_officer or 'Unassigned' }}</td><td>{% set st=p.status if p else 'Not Started' %}<span class="rh-pill {{ 'rh-good' if st in ['Reconciled','Approved','Locked'] else ('rh-warn' if st in ['Data Imported','Pending Approval','In Progress'] else 'rh-neutral') }}">{{ st }}</span></td><td class="text-end"><a class="btn btn-sm btn-outline-success" href="{{ url_for('bank_recon_period',account_id=a.id,month=month) }}">Open workspace <i class="bi bi-arrow-up-right ms-1"></i></a></td></tr>
+      {% else %}<tr><td colspan="5" class="text-center py-5"><i class="bi bi-bank fs-2 d-block text-muted mb-2"></i><strong>No bank accounts configured</strong><div class="small text-muted mt-1">An Administrator can set up the standard accounts to get started.</div></td></tr>{% endfor %}
+      </tbody></table></div>
+    </section></div>
+    <div class="col-xl-4"><section class="rh-panel h-100"><div class="mb-3"><h2 class="rh-panel-title">Pending accounts</h2></div>
+      {% if attention_accounts %}{% for a in attention_accounts %}{% set p=period_map.get(a.id) %}<div class="rh-attention"><div class="d-flex justify-content-between gap-2"><strong>{{ a.account_name }}</strong><span class="rh-pill rh-warn">{{ p.status }}</span></div><small>{{ a.account_code }} · {{ p.period }}</small><a class="small text-success fw-semibold text-decoration-none d-inline-block mt-2" href="{{ url_for('bank_recon_period',account_id=a.id,month=month) }}">Review account <i class="bi bi-arrow-right"></i></a></div>{% endfor %}{% else %}<div class="rh-attention"><strong><i class="bi bi-check-circle me-1"></i> No pending period alerts</strong><small>{{ month }} · All clear</small></div>{% endif %}
+      <div class="border-top pt-3 mt-3"><div class="d-flex justify-content-between small mb-2"><span class="text-muted">Periods reconciled</span><strong>{{ stats.reconciled }} / {{ stats.accounts }}</strong></div><div class="progress" style="height:8px;background:#edf2ee"><div class="progress-bar" role="progressbar" style="width:{{ (stats.reconciled / stats.accounts * 100) if stats.accounts else 0 }}%;background:#347653" aria-valuenow="{{ stats.reconciled }}" aria-valuemin="0" aria-valuemax="{{ stats.accounts }}"></div></div><div class="small text-muted mt-2">{{ stats.pending }} period(s) still in progress · {{ stats.differences }} marked unreconciled</div></div>
+    </section></div>
+  </div>
+  {% if session.get('is_admin') %}<section class="rh-panel mt-3"><div class="rh-toolbar mb-2"><div><h2 class="rh-panel-title">Add bank / collection account</h2></div></div><form method="post" action="{{ url_for('bank_recon_account_add') }}" class="row g-2 align-items-end"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><div class="col-md-2"><label class="form-label small">Account code</label><input class="form-control" name="account_code" placeholder="Unique code" required></div><div class="col-md-2"><label class="form-label small">Account number</label><input class="form-control" name="account_number" placeholder="Account number" required></div><div class="col-md-3"><label class="form-label small">Account name</label><input class="form-control" name="account_name" placeholder="Account name" required></div><div class="col-md-2"><label class="form-label small">Responsible officer</label><input class="form-control" name="responsible_officer" placeholder="Officer"></div><div class="col-md-2"><label class="form-label small">GL account code</label><input class="form-control" name="gl_account_code" placeholder="GL code"></div><div class="col-md-1"><button class="btn btn-success w-100" style="background:#286747;border-color:#286747">Add</button></div></form></section>{% endif %}
+</div>
+{% endblock %}

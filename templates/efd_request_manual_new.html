@@ -1,0 +1,29 @@
+{% extends 'base.html' %}{% block title %}Upload Manual Invoice{% endblock %}{% block content %}
+<div class="container-fluid py-3"><div class="mb-3"><h2>Upload Manual Invoice</h2><p class="text-muted">Upload an existing Britam Word tax invoice for Tax Compliance processing.</p></div>
+<form method="post" enctype="multipart/form-data" class="card shadow-sm"><div class="card-body"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+<div class="mb-3"><label class="form-label">Customer / Insured Name *</label><input class="form-control" name="supplier_name" id="manualCustomerName" maxlength="180" required></div>
+<div class="mb-3"><label class="form-label">Invoice Description *</label><textarea class="form-control" name="purpose" id="manualInvoiceDescription" rows="3" maxlength="2000" required></textarea></div>
+<div class="mb-3"><label class="form-label">Manual Tax Invoice (Word) *</label><input class="form-control" type="file" name="invoice_file" accept=".doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required><div class="form-text">Accepted formats: .doc and .docx. Maximum file size: 15 MB.</div></div>
+<div class="d-flex justify-content-between"><a class="btn btn-outline-secondary" href="{{ url_for('efd_request_new') }}">Back</a><button class="btn btn-primary" type="submit">Submit Manual Invoice</button></div></div></form>
+<script>
+(function(){
+ const form=document.querySelector('form'), customer=document.getElementById('manualCustomerName'), description=document.getElementById('manualInvoiceDescription');
+ if(!form)return; let checked=false;
+ form.addEventListener('submit', async function(e){
+   if(checked)return; e.preventDefault();
+   if(!customer.value.trim() || !description.value.trim()) { form.reportValidity(); return; }
+   try {
+     const params=new URLSearchParams({customer:customer.value,description:description.value});
+     const response=await fetch('{{ url_for("efd_request_manual_duplicate_check") }}?'+params.toString(),{headers:{'Accept':'application/json'}});
+     if(!response.ok) throw new Error('Duplicate check unavailable');
+     const data=await response.json();
+     if(data.matches && data.matches.length){
+       const lines=data.matches.map(x=>'• '+x.reference+' | '+x.submitted+' | '+x.status).join('\n');
+       const message='Potential duplicate invoice detected. A manual invoice request with the same customer and invoice description already exists. Please review the existing request before proceeding.\n\nExisting requests:\n'+lines+'\n\nDo you still want to submit this invoice?';
+       if(!window.confirm(message))return;
+     }
+     checked=true; form.submit();
+   } catch(err) { window.alert('The duplicate check could not be completed. Please try again before submitting.'); }
+ });
+})();
+</script>{% endblock %}

@@ -1,0 +1,21 @@
+{% extends "base.html" %}{% block title %}My Workspace | CETTP{% endblock %}
+{% block content %}
+<div class="workspace-heading"><div><div class="eyebrow">INITIATOR WORKSPACE</div><h1 class="page-title">Welcome back</h1><p class="text-muted mb-0">{{ current_actor }}</p></div><a href="{{ url_for('new_case') }}" class="btn btn-primary">＋ New request</a></div>
+<div class="quick-actions initiator-actions">
+  <a href="{{ url_for('efd_request_new') }}"><span class="quick-icon blue">＋</span><span><strong>Request EFD invoice</strong><small>Create a digital invoice or upload a Word invoice</small></span><b>→</b></a>
+  <a href="{{ url_for('efd_request_my') }}"><span class="quick-icon purple">▤</span><span><strong>My EFD requests</strong><small>Track invoice requests</small></span><b>→</b></a>
+  <a href="{{ url_for('new_case') }}"><span class="quick-icon green">↗</span><span><strong>New case</strong><small>Cancellation or endorsement</small></span><b>→</b></a>
+</div>
+<div class="section-heading"><div><h2>My requests</h2><p>Live status of your submissions</p></div><a class="panel-action" href="{{ url_for('initiator_requests') }}">View all →</a></div>
+<div class="row g-3 mb-4">
+{% set cards = [('All requests','all','blue'),('Drafts','drafts','muted'),('Awaiting review','awaiting','orange'),('Returned to me','returned','red'),('Completed','completed','green'),('Overdue','overdue','purple')] %}
+{% for title,key,colour in cards %}<div class="col-6 col-xl-2"><a href="{{ url_for('initiator_requests',status=key) }}" class="summary-tile"><span class="summary-label">{{ title }}</span><strong class="summary-number {{ colour }}">{{ counts[key] }}</strong></a></div>{% endfor %}
+</div>
+<div class="panel mb-4"><div class="panel-heading"><div><h2>Recent requests</h2><p>Your latest EFD invoice and cancellation/endorsement submissions</p></div><a class="panel-action" href="{{ url_for('initiator_requests') }}">All requests →</a></div>
+<div class="table-responsive"><table class="table align-middle cettp-table mb-0"><thead><tr><th>Reference Number</th><th>Request Type</th><th>Policy Number</th><th>Submission Date</th><th>Current Status</th><th>Last Updated</th><th>Action</th></tr></thead><tbody>
+{% for r in recent %}<tr><td class="fw-semibold">{{ r.reference }}</td><td><span class="badge {% if r.request_type == 'EFD Invoice' %}bg-primary{% else %}bg-success{% endif %}">{{ r.request_type }}</span></td><td>{{ r.policy_number }}</td><td>{{ r.created_at.strftime('%d %b %Y %H:%M') if r.created_at else '—' }}</td><td><span class="status-pill">{{ r.status }}</span></td><td>{{ r.updated_at.strftime('%d %b %Y %H:%M') if r.updated_at else '—' }}</td><td><a class="btn btn-outline-primary btn-sm" href="{{ r.url }}">View Details</a></td></tr>
+{% else %}<tr><td colspan="7" class="text-center text-muted py-4">No requests yet.</td></tr>{% endfor %}
+</tbody></table></div></div>
+<div class="compact-note"><span>i</span> Requests returned for clarification can be amended and resubmitted from their detail page.</div>
+<script>window.setTimeout(function(){ window.location.reload(); }, 60000);</script>
+{% endblock %}

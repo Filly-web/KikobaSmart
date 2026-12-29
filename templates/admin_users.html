@@ -1,0 +1,32 @@
+{% extends "base.html" %}{% block title %}User Management | CETTP{% endblock %}
+{% block content %}\n<div class="container-fluid py-3"><div class="d-flex justify-content-between align-items-center mb-3 flex-wrap gap-2"><div><h1 class="h3 mb-1">User Management</h1><p class="text-muted mb-0">Create, deactivate, reactivate or permanently delete staff accounts. Deactivation can be reversed; permanent deletion cannot.</p></div><span class="badge text-bg-primary">Administrator</span></div>
+<div class="row g-3"><div class="col-xl-4"><div class="card shadow-sm"><div class="card-body"><h2 class="h5 mb-3">Create user</h2><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><label class="form-label">Full name</label><input class="form-control mb-3" name="full_name" maxlength="160" required><label class="form-label">Work email</label><input class="form-control mb-3" name="email" type="email" maxlength="254" placeholder="name@britam.co.tz" required><label class="form-label">Role</label><select class="form-select mb-3" name="role" id="new-user-role"><option value="initiator">Initiator</option><option value="tax">Tax Compliance</option><option value="admin">Administrator</option></select><label class="form-label" id="credential-label">Initial PIN</label><input class="form-control mb-2" id="new-user-credential" name="password" type="password" minlength="4" required autocomplete="new-password"><div class="form-text mb-3" id="credential-help">Initiator: exactly 4 digits. Tax Compliance and Admin: at least 8 characters. First-login change is not required.</div><button class="btn btn-primary w-100">Create account</button></form></div></div></div>
+<div class="col-xl-8"><div class="card shadow-sm"><div class="card-body"><h2 class="h5 mb-3">Registered users <span class="badge text-bg-light">{{ users|length }}</span></h2><div class="table-responsive"><table class="table table-hover align-middle"><thead><tr><th>Name / Email</th><th>Role</th><th>Status</th><th>Access</th><th>Actions</th></tr></thead><tbody>{% for u in users %}<tr><td><strong>{{ u.full_name }}</strong><br><small class="text-muted">{{ u.email }}</small></td><td><form method="post" action="{{ url_for('admin_user_role', user_id=u.id) }}" class="d-flex gap-1"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><select class="form-select form-select-sm" name="role"><option value="initiator" {{ 'selected' if u.role == 'initiator' else '' }} >Initiator</option><option value="tax" {{ 'selected' if u.role == 'tax' else '' }}>Tax Compliance</option><option value="admin" {{ 'selected' if u.role == 'admin' else '' }}>Admin</option></select><button class="btn btn-sm btn-outline-secondary">Save</button></form></td><td><span class="badge {{ 'text-bg-success' if u.active else 'text-bg-secondary' }}">{{ 'Active' if u.active else 'Disabled' }}</span></td><td>Ready</td><td><div class="d-flex flex-column gap-2"><form method="post" action="{{ url_for('admin_user_toggle', user_id=u.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm {{ 'btn-outline-danger' if u.active else 'btn-outline-success' }}">{{ 'Deactivate' if u.active else 'Activate' }}</button></form><form method="post" action="{{ url_for('admin_user_delete', user_id=u.id) }}" onsubmit="return confirm('PERMANENT DELETE\n\nAre you sure you want to permanently delete {{ u.full_name|e }} ({{ u.email|e }})? This cannot be undone. Personal Smart To Do tasks will also be deleted. Existing business and audit records will be retained.');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-danger" {% if u.id == session.get('user_id') %}disabled title="You cannot delete your own signed-in account"{% endif %}>Permanently Delete</button></form><form method="post" action="{{ url_for('admin_user_reset_password', user_id=u.id) }}" class="d-flex gap-1"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input class="form-control form-control-sm" name="password" type="password" placeholder="New PIN / password" minlength="4" required><button class="btn btn-sm btn-outline-primary">Reset &amp; Email</button></form></div></td></tr>{% endfor %}</tbody></table></div></div></div></div></div>
+{% endblock %}
+{% block scripts %}<script>
+(function(){
+ const role=document.getElementById('new-user-role');
+ const credential=document.getElementById('new-user-credential');
+ const label=document.getElementById('credential-label');
+ const help=document.getElementById('credential-help');
+ function updateCreateCredential(){
+   if(!role||!credential)return;
+   const isInitiator=role.value==='initiator';
+   credential.setAttribute('minlength',isInitiator?'4':'8');
+   credential.setAttribute('maxlength',isInitiator?'4':'256');
+   credential.setAttribute('inputmode',isInitiator?'numeric':'text');
+   if(isInitiator){credential.setAttribute('pattern','[0-9]{4}');}else{credential.removeAttribute('pattern');}
+   credential.placeholder=isInitiator?'Exactly 4 digits':'At least 8 characters';
+   label.textContent=isInitiator?'Initial PIN':'Initial password';
+   help.textContent=isInitiator?'Enter exactly 4 numeric digits. First-login change is not required.':'Enter at least 8 characters. First-login change is not required.';
+ }
+ if(role){role.addEventListener('change',updateCreateCredential);updateCreateCredential();}
+ document.querySelectorAll('form[action*="reset-password"]').forEach(function(form){
+   const row=form.closest('tr');
+   const roleSelect=row?row.querySelector('td:nth-child(2) select'):null;
+   const input=form.querySelector('input[name="password"]');
+   function updateResetCredential(){if(!input)return;const isInitiator=roleSelect&&roleSelect.value==='initiator';input.setAttribute('minlength',isInitiator?'4':'8');input.setAttribute('maxlength',isInitiator?'4':'256');input.setAttribute('inputmode',isInitiator?'numeric':'text');if(isInitiator){input.setAttribute('pattern','[0-9]{4}');}else{input.removeAttribute('pattern');}input.placeholder=isInitiator?'New 4-digit PIN':'New password (8+ characters)';}
+   if(input){updateResetCredential();if(roleSelect)roleSelect.addEventListener('change',updateResetCredential);}
+ });
+})();
+</script>{% endblock %}

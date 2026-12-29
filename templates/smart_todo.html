@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}Smart to Do List | CETTP{% endblock %}
+{% block content %}
+<div class="todo-page">
+ <div class="todo-heading">
+  <div><div class="todo-eyebrow"><span class="todo-live-dot"></span> YOUR DAILY WORKSPACE</div><h1>Welcome back, {{ session.get('actor_name', 'there').split(' ')[0] }} <span>✦</span></h1><p>{{ today.strftime('%A, %d %B %Y') }} <span class="todo-heading-divider">·</span> <strong>{{ nickname }}</strong></p></div>
+  <div class="todo-reminder-pill"><i class="bi bi-bell"></i><span>Reminders every 2 hours until completed</span></div>
+ </div>
+ <div class="todo-stat-grid">
+  <div class="todo-stat-card"><div class="todo-stat-icon blue"><i class="bi bi-calendar2-check"></i></div><div><span>Planned today</span><strong>{{ total_today }}</strong><small>Activities on your list</small></div></div>
+  <div class="todo-stat-card"><div class="todo-stat-icon green"><i class="bi bi-check2-circle"></i></div><div><span>Completed today</span><strong>{{ completed_today }}</strong><small>{{ completion_rate }}% completion rate</small></div></div>
+  <div class="todo-stat-card"><div class="todo-stat-icon amber"><i class="bi bi-hourglass-split"></i></div><div><span>Still pending</span><strong>{{ pending_count }}</strong><small>Including carried-forward tasks</small></div></div>
+  <div class="todo-stat-card"><div class="todo-stat-icon rose"><i class="bi bi-exclamation-circle"></i></div><div><span>Overdue</span><strong>{{ overdue_count }}</strong><small>Needs your attention</small></div></div>
+ </div>
+ <div class="todo-progress-panel"><div class="d-flex justify-content-between align-items-center mb-2"><div><strong>Today's progress</strong><small>Keep your momentum going</small></div><b>{{ completion_rate }}%</b></div><div class="progress todo-progress"><div class="progress-bar" role="progressbar" style="width: {{ completion_rate }}%" aria-valuenow="{{ completion_rate }}" aria-valuemin="0" aria-valuemax="100"></div></div></div>
+ <div class="todo-workspace-grid">
+  <aside class="todo-left-column">
+   <div class="todo-panel todo-quick-panel"><div class="todo-panel-heading"><div><span class="todo-section-kicker">QUICK CAPTURE</span><h3>Add a task</h3></div><span class="todo-heading-icon"><i class="bi bi-plus-lg"></i></span></div>
+    <form method="post" id="todoAddForm"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+     <label class="form-label" for="todoTaskText">What needs to get done?</label><textarea class="form-control todo-task-input" id="todoTaskText" name="task_text" rows="3" maxlength="500" required placeholder="Write a task, goal or follow-up..."></textarea>
+     <div class="row g-2 mt-1"><div class="col-6"><label class="form-label" for="todoPriority">Priority</label><select class="form-select" id="todoPriority" name="priority"><option>High</option><option selected>Medium</option><option>Low</option></select></div><div class="col-6"><label class="form-label" for="todoDueTime">Due time</label><input class="form-control" id="todoDueTime" type="time" name="due_time"></div></div>
+     <button class="btn todo-add-button w-100 mt-3" type="submit"><i class="bi bi-plus-circle me-2"></i>Add to today's plan</button>
+    </form>
+   </div>
+   <div class="todo-panel todo-calendar-panel"><div class="todo-panel-heading"><div><span class="todo-section-kicker">YOUR SCHEDULE</span><h3>{{ month_label }}</h3></div><i class="bi bi-calendar3 todo-calendar-icon"></i></div>
+    <div class="todo-calendar-grid"><div class="todo-weekday">M</div><div class="todo-weekday">T</div><div class="todo-weekday">W</div><div class="todo-weekday">T</div><div class="todo-weekday">F</div><div class="todo-weekday">S</div><div class="todo-weekday">S</div>
+    {% for week in month_weeks %}{% for day in week %}{% if day %}<div class="todo-calendar-day {{ 'is-today' if day == today.day else '' }} {{ 'has-tasks' if day in task_days else '' }}">{{ day }}{% if day in task_days %}<i></i>{% endif %}</div>{% else %}<div class="todo-calendar-day is-empty"></div>{% endif %}{% endfor %}{% endfor %}</div>
+    <div class="todo-calendar-legend"><span><i class="legend-today"></i> Today</span><span><i class="legend-task"></i> Task planned</span></div>
+   </div>
+   {% if session.get('is_admin') %}<div class="todo-panel todo-admin-panel"><div class="todo-panel-heading"><div><span class="todo-section-kicker">ADMIN SETTINGS</span><h3>Daily nicknames</h3></div><i class="bi bi-sliders todo-calendar-icon"></i></div><form method="post" action="{{ url_for('smart_todo_day_names_save') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% for day, label in [('Monday',0),('Tuesday',1),('Wednesday',2),('Thursday',3),('Friday',4),('Saturday',5),('Sunday',6)] %}<div class="todo-dayname-row"><label for="day_{{ label }}">{{ day }}</label><input class="form-control form-control-sm" id="day_{{ label }}" name="day_{{ label }}" value="{{ day_names[label] }}" maxlength="60"></div>{% endfor %}<button class="btn btn-outline-primary btn-sm w-100 mt-3" type="submit">Save day names</button></form></div>{% endif %}
+  </aside>
+  <section class="todo-panel todo-list-panel"><div class="todo-panel-heading todo-list-heading"><div><span class="todo-section-kicker">STAY ON TRACK</span><h3>My agenda <span class="todo-task-count">{{ tasks|length }}</span></h3></div><span class="todo-agenda-date"><i class="bi bi-calendar-event me-1"></i>{{ today.strftime('%d %b') }}</span></div>
+   <div class="todo-toolbar"><div class="todo-filter-tabs"><button type="button" class="active" data-filter="all">All tasks</button><button type="button" data-filter="pending">Pending</button><button type="button" data-filter="completed">Completed</button><button type="button" data-filter="overdue">Overdue</button></div><div class="todo-search"><i class="bi bi-search"></i><input type="search" id="todoSearch" placeholder="Find a task"></div></div>
+   {% if tasks %}<div class="todo-task-list" id="todoTaskList">{% for task in tasks %}<article class="todo-task-card {{ 'task-is-complete' if task.status == 'Completed' else '' }}" data-status="{{ 'completed' if task.status == 'Completed' else 'overdue' if task.planned_date < today else 'pending' }}" data-text="{{ task.task_text|lower }}">
+    <div class="todo-task-check">{% if task.status == 'Completed' %}<span class="todo-check-done"><i class="bi bi-check-lg"></i></span>{% else %}<span class="todo-check-open"></span>{% endif %}</div>
+    <div class="todo-task-content"><div class="todo-task-title-row"><h4>{{ task.task_text }}</h4><span class="todo-priority priority-{{ task.priority|lower }}">{{ task.priority }}</span></div><div class="todo-task-meta"><span><i class="bi bi-calendar3"></i>{{ task.planned_date.strftime('%d %b %Y') }}</span>{% if task.due_time %}<span><i class="bi bi-clock"></i>{{ task.due_time }}</span>{% endif %}{% if task.carry_forward_count %}<span><i class="bi bi-arrow-repeat"></i>Carried {{ task.carry_forward_count }}×</span>{% endif %}{% if task.reminder_count %}<span><i class="bi bi-bell"></i>{{ task.reminder_count }} reminders</span>{% endif %}</div></div>
+    <div class="todo-task-actions">{% if task.status == 'Completed' %}<span class="todo-completed-label"><i class="bi bi-check-circle-fill"></i> Done</span>{% else %}<form method="post" action="{{ url_for('smart_todo_complete', task_id=task.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="todo-complete-button" type="submit" title="Mark as completed"><i class="bi bi-check2"></i><span>Complete</span></button></form><form method="post" action="{{ url_for('smart_todo_carry_forward', task_id=task.id) }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="todo-carry-button" type="submit" title="Carry forward"><i class="bi bi-arrow-right-circle"></i></button></form>{% endif %}</div>
+   </article>{% endfor %}</div><div class="todo-no-results d-none" id="todoNoResults">No tasks match this view.</div>{% else %}<div class="todo-empty-state"><div class="todo-empty-art"><i class="bi bi-check2-circle"></i></div><h4>Your day is a blank canvas</h4><p>Add your first activity and turn your plan into progress.</p><button type="button" class="btn todo-add-button" onclick="document.getElementById('todoTaskText').focus()"><i class="bi bi-plus-lg me-2"></i>Create your first task</button></div>{% endif %}
+   <div class="todo-list-footer"><span><i class="bi bi-shield-check me-1"></i>Your task reminders stop automatically when completed.</span><span>Personal workspace</span></div>
+  </section>
+ </div>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+(function(){
+ const cards=[...document.querySelectorAll('.todo-task-card')], tabs=[...document.querySelectorAll('.todo-filter-tabs button')], search=document.getElementById('todoSearch'), empty=document.getElementById('todoNoResults');
+ let filter='all';
+ function apply(){let shown=0;const q=(search?.value||'').trim().toLowerCase();cards.forEach(card=>{const matchFilter=filter==='all'||card.dataset.status===filter;const matchText=!q||card.dataset.text.includes(q);const visible=matchFilter&&matchText;card.classList.toggle('d-none',!visible);if(visible)shown++;});if(empty)empty.classList.toggle('d-none',shown>0);}
+ tabs.forEach(tab=>tab.addEventListener('click',()=>{tabs.forEach(t=>t.classList.remove('active'));tab.classList.add('active');filter=tab.dataset.filter;apply();}));search?.addEventListener('input',apply);
+})();
+</script>{% endblock %}

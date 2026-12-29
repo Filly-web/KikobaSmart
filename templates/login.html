@@ -1,4 +1,41 @@
-{% extends "base.html" %}{% block title %}Sign in · Kikoba Smart{% endblock %}{% block content %}
-<div class="login-wrap"><div class="login-card"><div class="brand-mark">K</div><h3 data-i18n="signInTitle">VISIONARIES SMART KIKOBA</h3><p class="text-muted" data-i18n="signInSubtitle">Savings, lending & financial control</p>
-<form method="post"><label class="form-label" data-i18n="username">Username</label><input class="form-control mb-3" name="username" autocomplete="username" required autofocus><label class="form-label" data-i18n="password">Password / PIN</label><input class="form-control mb-4" type="password" name="password" autocomplete="current-password" required><button class="btn btn-primary w-100" data-i18n="signIn">Sign in</button></form>
-<p class="small text-muted mt-3 mb-0" data-i18n="secureRoleAccess">Secure role-based access · Tanzania Shillings (TZS)</p></div></div>{% endblock %}
+{% extends "base.html" %}{% block title %}CETTP | Secure sign in{% endblock %}
+{% block content %}
+<section class="cettp-login-screen">
+ <div class="login-orb login-orb-one"></div><div class="login-orb login-orb-two"></div><div class="login-grid-glow"></div>
+ <div class="login-content-wrap">
+  <div class="login-brand-story">
+   <div class="login-brand-lockup"><span class="login-brand-mark">B</span><span>BRITAM <small>CETTP · TAX &amp; COMPLIANCE</small></span></div>
+   <div class="login-story-copy"><span class="login-kicker"><i class="bi bi-shield-check"></i> SECURE CORPORATE WORKSPACE</span><h1>Tax compliance.<br><span>Under control.</span></h1><p>One secure place to manage tax compliance, reconciliations, EFD requests and important finance workflows.</p>
+    <div class="login-trust-points"><span><i class="bi bi-lock-fill"></i> Protected access</span><span><i class="bi bi-person-check-fill"></i> Role-based workspace</span></div>
+   </div>
+   <div class="login-story-footer"><span class="login-live-dot"></span> BRITAM INSURANCE (TANZANIA) LIMITED <span class="login-footer-sep">·</span> INTERNAL USE ONLY</div>
+  </div>
+  <div class="login-card-column">
+   <div class="login-glass-card">
+    <div class="login-card-heading"><div class="login-card-icon"><i class="bi bi-stars"></i></div><span class="login-kicker">WELCOME BACK</span><h2>Sign in to CETTP</h2><p>Use your registered work email and existing PIN or password.</p></div>
+    <form method="post" class="cettp-login-form" autocomplete="on">
+     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+     <div class="login-field-group"><label for="email">Work email</label><div class="login-input-shell"><i class="bi bi-envelope"></i><input id="email" name="email" type="email" autocomplete="username" maxlength="254" placeholder="name@britam.co.tz" required autofocus></div></div>
+     <div class="login-field-group"><label for="password">PIN / Password</label><div class="login-input-shell password-shell"><i class="bi bi-key"></i><input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your PIN or password" required><button type="button" class="password-reveal" id="toggleLoginPassword" aria-label="Show password" aria-pressed="false"><i class="bi bi-eye"></i></button></div><div class="login-elastic-wrap" aria-hidden="true"><svg viewBox="0 0 420 38" preserveAspectRatio="none"><path id="loginElasticLine" d="M4 5 Q210 65 416 5"/><circle cx="4" cy="5" r="3"/><circle cx="416" cy="5" r="3"/><circle id="loginElasticBall" cx="210" cy="32" r="4"/></svg></div><div class="login-field-hint"><i class="bi bi-shield-lock"></i> Your credentials are encrypted and never displayed.</div></div>
+     <div class="login-field-group login-workspace-field"><label for="workspace">Open workspace</label><div class="login-input-shell"><i class="bi bi-grid-1x2"></i><select id="workspace" name="workspace"><option value="cettp" selected>CETTP – Main Workspace</option><option value="efd">EFD-to-Invoice Portal</option></select><i class="bi bi-chevron-down login-select-chevron"></i></div></div>
+     <button class="login-submit" type="submit"><span>Continue securely</span><i class="bi bi-arrow-right"></i></button>
+    </form>
+    <div class="login-card-bottom"><i class="bi bi-info-circle"></i><span>Access is managed by CETTP Admin. Your assigned role determines the features available to you.</span></div>
+   </div>
+   <div class="login-mobile-footer">BRITAM CETTP <span>·</span> INTERNAL ACCESS ONLY</div>
+  </div>
+ </div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+(()=>{
+ const field=document.getElementById('password');
+ const toggle=document.getElementById('toggleLoginPassword');
+ const line=document.getElementById('loginElasticLine');
+ const ball=document.getElementById('loginElasticBall');
+ if(toggle && field){toggle.addEventListener('click',()=>{const reveal=field.type==='password';field.type=reveal?'text':'password';toggle.setAttribute('aria-pressed',String(reveal));toggle.setAttribute('aria-label',reveal?'Hide password':'Show password');toggle.innerHTML=reveal?'<i class="bi bi-eye-slash"></i>':'<i class="bi bi-eye"></i>';field.focus();});}
+ if(field && line && ball){const draw=()=>{const n=Math.min(field.value.length,24);const pull= Math.min(27,n*1.15);line.setAttribute('d',`M4 5 Q210 ${5+pull*1.7} 416 5`);ball.setAttribute('cy',String(7+pull));};field.addEventListener('input',draw);field.addEventListener('focus',()=>field.closest('.login-field-group').classList.add('is-focused'));field.addEventListener('blur',()=>field.closest('.login-field-group').classList.remove('is-focused'));draw();}
+})();
+</script>
+{% endblock %}

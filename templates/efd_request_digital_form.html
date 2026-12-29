@@ -1,0 +1,39 @@
+{% extends 'base.html' %}
+{% block title %}Create Digital Tax Invoice{% endblock %}
+{% block content %}
+<div class="container-fluid py-3">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-4">
+    <div><h2>Create Digital Tax Invoice</h2><p class="text-muted mb-0">Complete the invoice details below. Review the Word preview before submitting it to Tax Compliance.</p></div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('efd_request_new') }}">Back to submission options</a>
+  </div>
+  <form method="post" action="{{ url_for('efd_request_digital_preview') }}" class="card shadow-sm">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="card-body p-4">
+      <h5 class="mb-3">Insured and customer information</h5>
+      <div class="row g-3">
+        <div class="col-md-6"><label class="form-label">Name of Insured *</label><input class="form-control" name="insured_name" maxlength="180" required></div>
+        <div class="col-md-6"><label class="form-label">Address *</label><input class="form-control" name="address" maxlength="300" required></div>
+        <div class="col-md-4"><label class="form-label">Customer ID *</label><input class="form-control" name="customer_id" maxlength="100" required></div>
+        <div class="col-md-4"><label class="form-label">VRN</label><input class="form-control" name="vrn" maxlength="50"></div>
+        <div class="col-md-4"><label class="form-label">Reference *</label><input class="form-control" name="reference" maxlength="180" required></div>
+        <div class="col-md-6"><label class="form-label">Agent</label><input class="form-control" name="agent" maxlength="180"></div>
+        <div class="col-md-6"><label class="form-label">Type of Cover *</label><input class="form-control" name="cover_type" maxlength="180" required></div>
+        <div class="col-md-6"><label class="form-label">Debit Note Number *</label><input class="form-control" name="debit_note" maxlength="100" required></div>
+      </div>
+      <hr class="my-4"><h5 class="mb-3">Invoice description and amounts</h5>
+      <div class="mb-3"><label class="form-label">Details of the Invoice *</label><textarea class="form-control" name="description" rows="3" maxlength="300" required></textarea></div>
+      <div class="row g-3">
+        <div class="col-md-4"><label class="form-label">Net Premium (TZS) *</label><input class="form-control" type="number" name="net_amount" min="0.01" step="0.01" required></div>
+        <div class="col-md-4"><label class="form-label">VAT Rate *</label><select class="form-select" name="vat_rate" required><option value="">Select VAT rate</option><option value="0">0%</option><option value="18">18%</option></select></div>
+        <div class="col-md-4"><label class="form-label">Prepared By</label><input class="form-control" value="{{ actor_name or 'Logged-in Initiator' }}" readonly><div class="form-text">Captured automatically from your CETTP account.</div></div>
+      </div>
+      <hr class="my-4"><h5 class="mb-3">Approval information</h5>
+      <div class="row g-3">
+        <div class="col-md-6"><label class="form-label">Manager Name *</label><input class="form-control" name="manager_name" maxlength="180" required></div>
+        <div class="col-md-6"><label class="form-label">Invoice Date</label><input class="form-control" value="{{ now_date if now_date is defined else '' }}" placeholder="Automatically captured on preview" readonly><div class="form-text">The invoice date is captured automatically when you preview the invoice.</div></div>
+      </div>
+    </div>
+    <div class="card-footer bg-white d-flex flex-wrap justify-content-between gap-2 p-3"><a class="btn btn-outline-secondary" href="{{ url_for('efd_request_new') }}">Cancel</a><button class="btn btn-primary" type="submit">Generate Word Preview</button></div>
+  </form>
+</div>
+{% endblock %}

@@ -1,0 +1,22 @@
+{% extends 'base.html' %}{% block title %}EFD Invoice Requests{% endblock %}{% block content %}
+<div class="container-fluid py-3">
+  <h2>EFD Requests</h2>
+  <div class="card"><div class="card-body">
+    <div class="row g-2 align-items-end mb-3">
+      <div class="col-md-4"><label class="form-label" for="workCustomerSearch">Search customer name</label><input id="workCustomerSearch" class="form-control" type="search" placeholder="Enter customer name"></div>
+      <div class="col-md-2"><label class="form-label" for="workDateFrom">From date</label><input id="workDateFrom" class="form-control" type="date"></div>
+      <div class="col-md-2"><label class="form-label" for="workDateTo">To date</label><input id="workDateTo" class="form-control" type="date"></div>
+      <div class="col-md-2"><label class="form-label" for="workSort">Sort by date</label><select id="workSort" class="form-select"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select></div>
+      <div class="col-md-2"><button type="button" class="btn btn-outline-secondary w-100" id="workFilterReset">Clear filters</button></div>
+    </div>
+    <div class="d-flex justify-content-between small text-muted mb-2"><span id="workVisibleCount">{{ requests|length }} invoices</span><span>5 rows visible · scroll for more</span></div>
+    <div class="table-responsive" style="height:310px;overflow-y:auto"><table class="table table-hover table-sm text-nowrap align-middle mb-0" id="workInvoiceTable"><thead class="table-light" style="position:sticky;top:0;z-index:2"><tr><th>Reference</th><th>Requester</th><th>Customer</th><th>Invoice Description</th><th>Submitted</th><th>Status</th><th>Actions</th></tr></thead><tbody>
+    {% for item in requests %}<tr style="height:52px" data-customer="{{ item.supplier_name|lower }}" data-date="{{ item.created_at.strftime('%Y-%m-%d') }}"><td>{{ item.reference }}</td><td>{{ item.requester_email }}</td><td>{{ item.supplier_name }}</td><td class="text-wrap" style="min-width:220px;max-width:320px">{{ item.purpose or '—' }}</td><td>{{ item.created_at.strftime('%d %b %Y %H:%M') }}</td><td><span class="badge {% if item.status == 'Correction Requested' %}bg-warning text-dark{% elif item.status == 'Completed' %}bg-success{% else %}bg-info{% endif %}">{{ item.status }}</span></td><td class="d-flex gap-2 flex-wrap"><a class="btn btn-sm btn-outline-primary" href="{{ url_for('efd_request_detail',request_id=item.id) }}">{% if item.status == 'Correction Requested' %}Open{% else %}View{% endif %}</a><form method="post" action="{{ url_for('efd_request_delete',request_id=item.id) }}" onsubmit="return confirm('PERMANENTLY DELETE {{ item.reference }} including its original invoice, processed invoice, and associated EFD request records? This cannot be undone.');"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-sm btn-outline-danger" type="submit">Delete invoice</button></form></td></tr>
+    {% else %}<tr><td colspan="7" class="text-center p-4">No requests received.</td></tr>{% endfor %}
+    </tbody></table></div>
+  </div></div>
+</div>
+<script>
+(function(){const table=document.getElementById('workInvoiceTable');if(!table)return;const body=table.tBodies[0],search=document.getElementById('workCustomerSearch'),from=document.getElementById('workDateFrom'),to=document.getElementById('workDateTo'),sort=document.getElementById('workSort'),count=document.getElementById('workVisibleCount');const apply=()=>{const q=search.value.trim().toLowerCase(),a=from.value,b=to.value;const rows=Array.from(body.querySelectorAll('tr[data-customer]'));rows.sort((x,y)=>sort.value==='oldest'?x.dataset.date.localeCompare(y.dataset.date):y.dataset.date.localeCompare(x.dataset.date));rows.forEach(r=>{const d=r.dataset.date;r.hidden=!(r.dataset.customer.includes(q)&&(!a||d>=a)&&(!b||d<=b));body.appendChild(r)});count.textContent=rows.filter(r=>!r.hidden).length+' of '+rows.length+' invoices';};[search,from,to,sort].forEach(el=>el.addEventListener('input',apply));document.getElementById('workFilterReset').addEventListener('click',()=>{search.value='';from.value='';to.value='';sort.value='newest';apply()});apply()})();
+</script>
+{% endblock %}

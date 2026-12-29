@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}Create Credit Note | CETTP{% endblock %}
+{% block content %}
+<div class="page-intro d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4"><div><div class="eyebrow">TAX COMPLIANCE WORKSPACE</div><h1 class="page-title">Create Credit Note</h1><p class="text-muted mb-0">Complete the highlighted-field information from the retained Britam Credit Note template. CETTP will generate and retain the completed Word document.</p></div><a class="btn btn-outline-secondary" href="{{ url_for('tax_credit_notes') }}"><i class="bi bi-arrow-left me-1"></i>Back to Register</a></div>
+<form method="post" class="needs-validation" novalidate>
+ <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+ <div class="card shadow-sm mb-4"><div class="card-header bg-white fw-bold">1. Credit Note and Insured Details</div><div class="card-body"><div class="row g-3">
+  <div class="col-md-4"><label class="form-label">Credit Note Number <span class="text-danger">*</span></label><input class="form-control" name="credit_note_no" maxlength="100" value="{{ form_data.get('credit_note_no', '') }}" placeholder="e.g. CRD/12/2026" required></div>
+  <div class="col-md-4"><label class="form-label">Credit Note Date <span class="text-danger">*</span></label><input class="form-control" type="date" name="credit_note_date" value="{{ form_data.get('credit_note_date', today) }}" required></div>
+  <div class="col-md-4"><label class="form-label">Name of Insured <span class="text-danger">*</span></label><input class="form-control" name="insured_name" maxlength="200" value="{{ form_data.get('insured_name', '') }}" required></div>
+  <div class="col-md-4"><label class="form-label">Mobile Number <span class="text-danger">*</span></label><input class="form-control" name="mobile_number" maxlength="60" value="{{ form_data.get('mobile_number', '') }}" placeholder="+255..." required></div>
+  <div class="col-md-4"><label class="form-label">Country</label><input class="form-control" name="country" value="{{ form_data.get('country', 'Tanzania') }}" maxlength="100"></div>
+  <div class="col-md-4"><label class="form-label">Customer TIN / CUSTIN <span class="text-danger">*</span></label><input class="form-control" name="customer_tin" maxlength="40" value="{{ form_data.get('customer_tin', '') }}" required></div>
+  <div class="col-md-4"><label class="form-label">VRN</label><input class="form-control" name="vrn" maxlength="40" value="{{ form_data.get('vrn', '') }}" placeholder="Optional"></div>
+  <div class="col-md-4"><label class="form-label">Reference</label><input class="form-control" name="reference" maxlength="120" value="{{ form_data.get('reference', '') }}" placeholder="Optional"></div>
+  <div class="col-md-4"><label class="form-label">Agent <span class="text-danger">*</span></label><input class="form-control" name="agent" maxlength="160" value="{{ form_data.get('agent', '') }}" required></div>
+  <div class="col-md-6"><label class="form-label">Type of Cover <span class="text-danger">*</span></label><input class="form-control" name="cover_type" maxlength="120" value="{{ form_data.get('cover_type', '') }}" placeholder="e.g. Commercial Vehicles" required></div>
+ </div></div></div>
+ <div class="card shadow-sm mb-4"><div class="card-header bg-white fw-bold">2. Credit Note Details and Amounts</div><div class="card-body"><div class="row g-3">
+  <div class="col-md-6"><label class="form-label">Premium Description <span class="text-danger">*</span></label><input class="form-control" name="premium_description" maxlength="500" value="{{ form_data.get('premium_description', '') }}" placeholder="e.g. Premium for Commercial Vehicles" required></div>
+  <div class="col-md-6"><label class="form-label">Debit Note Number <span class="text-danger">*</span></label><input class="form-control" name="debit_note_no" maxlength="100" value="{{ form_data.get('debit_note_no', '') }}" required></div>
+  <div class="col-12"><label class="form-label">Cancellation Reason <span class="text-danger">*</span></label><textarea class="form-control" name="cancellation_reason" rows="3" required placeholder="Explain why the original premium / debit note is being credited.">{{ form_data.get('cancellation_reason', '') }}</textarea></div>
+  <div class="col-md-4"><label class="form-label">Net Amount (TZS) <span class="text-danger">*</span></label><input class="form-control amount-input" type="number" name="net_amount" id="net_amount" value="{{ form_data.get('net_amount', '') }}" min="0.01" step="0.01" required placeholder="0.00"><div class="form-text">Enter as a positive amount. CETTP prints it as a negative credit.</div></div>
+  <div class="col-md-4"><label class="form-label">VAT Amount (TZS)</label><input class="form-control amount-input" type="number" name="vat_amount" id="vat_amount" value="{{ form_data.get('vat_amount', '0.00') }}" min="0" step="0.01" value="0.00"><div class="form-text">Enter zero where no VAT applies.</div></div>
+  <div class="col-md-4"><label class="form-label">Gross Premium / Total Credit (TZS)</label><input class="form-control" id="gross_amount_preview" readonly value="0.00"><div class="form-text">Calculated as net amount plus VAT; printed as a negative amount.</div></div>
+  <div class="col-md-4"><label class="form-label">Exchange Rate</label><input class="form-control" type="number" name="exchange_rate" value="{{ form_data.get('exchange_rate', '0.00') }}" min="0" step="0.000001" value="0.00"></div>
+ </div></div></div>
+ <div class="card shadow-sm mb-4"><div class="card-header bg-white fw-bold">3. Preparation and EFD Reference</div><div class="card-body"><div class="row g-3">
+  <div class="col-md-6"><label class="form-label">DR Prepared By <span class="text-danger">*</span></label><input class="form-control" name="prepared_by" maxlength="120" value="{{ form_data.get('prepared_by', actor) }}" required></div>
+  <div class="col-md-6"><label class="form-label">Cancelled EFD Verification Code</label><input class="form-control" name="cancelled_efd_verification_code" maxlength="180" value="{{ form_data.get('cancelled_efd_verification_code', '') }}" placeholder="Enter the verification code of the EFD being cancelled, if available"></div>
+ </div><div class="alert alert-info small mt-3 mb-0">The cancelled EFD verification code is stored against this credit note in the register. It is not added to the Word document because the supplied master template does not contain a designated field. You can add or update the code later.</div></div></div>
+ <div class="d-flex flex-wrap justify-content-end gap-2 mb-4"><a class="btn btn-outline-secondary" href="{{ url_for('tax_credit_notes') }}">Cancel</a><button class="btn btn-primary" type="submit" onclick="return confirm('Generate this credit note and retain the completed document in the CETTP register?');"><i class="bi bi-file-earmark-word me-1"></i>Generate and Retain Credit Note</button></div>
+</form>
+{% endblock %}
+{% block scripts %}<script>
+document.addEventListener('DOMContentLoaded', function () {
+ const net = document.getElementById('net_amount');
+ const vat = document.getElementById('vat_amount');
+ const gross = document.getElementById('gross_amount_preview');
+ function updateGross() {
+   const n = Number(net.value || 0), v = Number(vat.value || 0);
+   gross.value = (n + v).toLocaleString('en-US', {minimumFractionDigits:2, maximumFractionDigits:2});
+ }
+ [net, vat].forEach(el => el.addEventListener('input', updateGross));
+ updateGross();
+});
+</script>{% endblock %}

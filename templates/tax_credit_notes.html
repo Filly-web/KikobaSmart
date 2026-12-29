@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% block title %}Credit Notes | CETTP{% endblock %}
+{% block content %}
+<div class="page-intro d-flex justify-content-between align-items-center flex-wrap gap-3 mb-4">
+ <div><div class="eyebrow">TAX COMPLIANCE WORKSPACE</div><h1 class="page-title">Credit Note Register</h1><p class="text-muted mb-0">Generate credit notes from the retained Britam master template, retrieve processed documents and track the cancelled EFD verification code.</p></div>
+ <a class="btn btn-primary" href="{{ url_for('tax_credit_note_new') }}"><i class="bi bi-plus-lg me-1"></i>Create Credit Note</a>
+</div>
+<div class="row g-3 mb-4">
+ <div class="col-md-6"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted small">PROCESSED CREDIT NOTES</div><div class="fs-3 fw-bold">{{ total_count }}</div></div></div></div>
+ <div class="col-md-6"><div class="card shadow-sm h-100"><div class="card-body"><div class="text-muted small">MISSING CANCELLED EFD VERIFICATION</div><div class="fs-3 fw-bold {% if missing_efd_count %}text-warning{% endif %}">{{ missing_efd_count }}</div></div></div></div>
+</div>
+<div class="card shadow-sm mb-4"><div class="card-body">
+ <form method="get" class="row g-2 align-items-end"><div class="col-md-9"><label class="form-label small fw-semibold">Search register</label><input class="form-control" name="q" value="{{ q }}" placeholder="Credit note number, insured name, TIN or EFD verification code"></div><div class="col-md-3 d-grid"><button class="btn btn-outline-primary">Search</button></div></form>
+</div></div>
+<div class="card shadow-sm"><div class="card-header bg-white d-flex justify-content-between align-items-center"><strong>Processed Credit Notes</strong><span class="small text-muted">Latest 250 records</span></div>
+ <div class="table-responsive"><table class="table table-hover table-sm align-middle mb-0"><thead class="table-light"><tr><th>Credit Note</th><th>Date</th><th>Insured / TIN</th><th class="text-end">Gross Credit (TZS)</th><th style="min-width:280px">Cancelled EFD Verification Code</th><th>Prepared by</th><th>Processed by</th><th>Document</th></tr></thead><tbody>
+ {% for r in records %}<tr>
+  <td><strong>{{ r.credit_note_no }}</strong><div class="small text-muted">{{ r.cover_type }}</div></td>
+  <td>{{ r.credit_note_date.strftime('%d %b %Y') }}</td>
+  <td>{{ r.insured_name }}<div class="small text-muted">TIN: {{ r.customer_tin }}</div></td>
+  <td class="text-end text-danger fw-semibold">{{ '{:,.2f}'.format(r.gross_amount) }}</td>
+  <td><form method="post" action="{{ url_for('tax_credit_note_save_efd_code', credit_note_id=r.id) }}" class="d-flex gap-1"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input class="form-control form-control-sm" name="cancelled_efd_verification_code" maxlength="180" value="{{ r.cancelled_efd_verification_code or '' }}" placeholder="Enter cancelled EFD verification code"><button class="btn btn-sm btn-outline-primary">Save</button></form>{% if r.efd_code_updated_at %}<div class="small text-muted mt-1">Updated by {{ r.efd_code_updated_by }} · {{ r.efd_code_updated_at.strftime('%d %b %Y %H:%M') }}</div>{% else %}<div class="small text-warning mt-1">Awaiting EFD verification code</div>{% endif %}</td>
+  <td>{{ r.prepared_by }}</td><td>{{ r.created_by }}<div class="small text-muted">{{ r.created_at.strftime('%d %b %Y %H:%M') }}</div></td>
+  <td><a class="btn btn-sm btn-outline-success" href="{{ url_for('tax_credit_note_download', credit_note_id=r.id) }}"><i class="bi bi-download me-1"></i>Download</a></td>
+ </tr>{% else %}<tr><td colspan="8" class="text-center text-muted py-4">No processed credit notes found. Select “Create Credit Note” to generate the first record.</td></tr>{% endfor %}
+ </tbody></table></div>
+</div>
+<div class="alert alert-info small mt-4 mb-0"><strong>Record control:</strong> Each generated Word document is retained in CETTP together with its input details. The cancelled EFD verification code can be captured at creation or added later from this register. The code is retained against the credit note record; it is not printed on the supplied master because the master has no designated field for it.</div>
+{% endblock %}
