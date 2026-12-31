@@ -17,13 +17,13 @@ def test_individual_view_uses_member_scoped_financial_calculations():
     assert 'mkoba_balance_components(d, scope_member_id)' in APP
     assert 'overdue_obligations(d, scope_member_id)' in APP
 
-def test_yahoo_smtp_requires_all_credentials_and_has_safe_diagnostic():
+def test_gmail_smtp_requires_all_credentials_and_has_safe_diagnostic():
     assert 'def kikoba_smtp_status()' in APP
     assert '"SMTP_PASSWORD":os.getenv("SMTP_PASSWORD")' in APP
     assert 'check-kikoba-email-config' in APP
-    assert 'Yahoo SMTP configuration is incomplete' in APP
+    assert 'Gmail SMTP configuration is incomplete' in APP
     assert 'test-kikoba-email' in APP
     assert 'SMTP authentication and test-message submission succeeded' in APP
-    assert 'Yahoo SMTP settings:' in LOGS
+    assert 'Gmail SMTP settings:' in LOGS
     assert 'test-kikoba-email' in LOGS
     assert 'In-app notifications can still appear as pushed while email remains undelivered.' in LOGS

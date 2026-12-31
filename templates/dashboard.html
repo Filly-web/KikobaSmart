@@ -1,23 +1,94 @@
-{% extends "base.html" %}{% block title %}Tax Dashboard | CETTP{% endblock %}
-{% block content %}
-<div class="page-heading"><div><div class="eyebrow">CONTROL CENTRE</div><h1 class="page-title">Dashboard Overview</h1><p class="text-muted mb-0">Your tax activity at a glance.</p></div><a class="btn btn-primary" href="{{ url_for('cases') }}">View all cases <span class="ms-2">→</span></a></div>
-<div class="dashboard-banner"><div><span class="banner-tag">TAX COMPLIANCE WORKSPACE</span><h2>Your Tax Compliance workspace</h2><p>Review requests, monitor tax tasks and follow up outstanding actions.</p></div><div class="banner-check">✓</div></div>
-<div class="row g-3 mb-4">
-{% for label,value,sub,cls,icon in [('Total Cases',total,'All requests registered','metric-blue','▤'),('Open Cases',open_cases,'Awaiting final closure','metric-green','◷'),('Pending TRA',awaiting_tra,'Not submitted or awaiting response','metric-orange','↗'),('Closed Cases',closed,'Completed workflow','metric-purple','✓')] %}
-<div class="col-6 col-xl-3"><div class="metric-card {{ cls }}"><div class="metric-top"><span>{{ label }}</span><span class="metric-icon">{{ icon }}</span></div><div class="metric-value">{{ value }}</div><div class="metric-sub">{{ sub }}</div><div class="metric-track"><span style="width:{{ (value / total * 100)|round|int if total else 0 }}%"></span></div></div></div>{% endfor %}
+{% extends "base.html" %}{% block content %}
+{% if user and user.role == 'Administrator' %}
+<div class="d-flex justify-content-end mb-3"><a class="btn btn-outline-danger btn-sm" href="{{ url_for('clear_loans') }}">⌫ Clear loan records</a></div>
+{% endif %}
+<div class="d-flex flex-wrap justify-content-between align-items-center mb-4"><div><div class="eyebrow">OVERVIEW · {{ as_at.strftime('%d %B %Y') }}</div><h2 class="page-title">Financial Dashboard</h2></div>
+<form class="d-flex gap-2"><input type="hidden" name="view" value="{{dashboard_view}}">{% if selected_member and dashboard_view=='individual' %}<input type="hidden" name="member_id" value="{{selected_member.id}}">{% endif %}<input class="form-control" type="date" name="as_at" value="{{as_at.isoformat()}}"><button class="btn btn-outline-primary">View</button></form></div>
+{% if user.role != 'Member' %}<ul class="nav nav-pills mb-4"><li class="nav-item"><a class="nav-link {% if dashboard_view=='group' %}active{% endif %}" href="{{url_for('home',view='group',as_at=as_at.isoformat())}}">Group Overview</a></li><li class="nav-item"><a class="nav-link {% if dashboard_view=='individual' %}active{% endif %}" href="{{url_for('home',view='individual',as_at=as_at.isoformat(),member_id=selected_member.id if selected_member else '')}}">Individual Overview</a></li></ul>{% endif %}
+<div class="panel balance-tabs-panel mb-4">
+  <ul class="nav nav-tabs balance-tabs" id="balanceTabs" role="tablist">
+    <li class="nav-item" role="presentation"><button class="nav-link active" id="my-contribution-tab" data-bs-toggle="tab" data-bs-target="#my-contribution-pane" type="button" role="tab" aria-controls="my-contribution-pane" aria-selected="true">Your Contribution Balance</button></li>
+    <li class="nav-item" role="presentation"><button class="nav-link" id="group-mkoba-tab" data-bs-toggle="tab" data-bs-target="#group-mkoba-pane" type="button" role="tab" aria-controls="group-mkoba-pane" aria-selected="false">Group M-KOBA Balance</button></li>
+  </ul>
+  <div class="tab-content pt-3">
+    <div class="tab-pane fade show active" id="my-contribution-pane" role="tabpanel" aria-labelledby="my-contribution-tab" tabindex="0">
+      <div class="metric-card balance-personal"><div class="metric-label">YOUR CONTRIBUTION BALANCE · SHARE + SOCIAL</div><div class="metric-value">{{fmt(personal_contribution_balance)}}</div><div class="small text-muted">Your own posted SHARE and SOCIAL contributions. Loan balances are not deducted.</div></div>
+    </div>
+    <div class="tab-pane fade" id="group-mkoba-pane" role="tabpanel" aria-labelledby="group-mkoba-tab" tabindex="0">
+      <div class="metric-card balance-group"><div class="metric-label">GROUP M-KOBA BALANCE</div><div class="metric-value">{{fmt(group_mkoba_balance)}}</div><div class="small text-muted">Group SHARE + SOCIAL − outstanding loan principal + realised interest.</div></div>
+    </div>
+  </div>
 </div>
-<div class="panel mb-4"><div class="panel-heading"><div><h2>Tax Compliance Tools</h2><p>Quick access to your key tax tools.</p></div><span class="panel-badge blue-badge">WORKSPACE TOOLS</span></div><div class="row g-3"><div class="col-md-6 col-xl-4"><div class="card h-100 border-0 bg-light"><div class="card-body"><div class="fs-3 mb-2">▦</div><h5 class="fw-bold">Compliance Calendar</h5><p class="text-muted small">Track filing deadlines and outstanding TRA assignments.</p><a class="btn btn-primary" href="{{ url_for('tax_calendar') }}">Open Compliance Calendar →</a></div></div></div>
-<div class="col-md-6 col-xl-4"><div class="card h-100 border-0 bg-light"><div class="card-body"><div class="fs-3 mb-2">▣</div><h5 class="fw-bold">VAT Control Account</h5><p class="text-muted small">Review VAT ledger imports, movements and monthly balances.</p><a class="btn btn-primary" href="{{ url_for('tax_vat_control') }}">Open VAT Control Account →</a></div></div></div>
-<div class="col-md-6 col-xl-4"><div class="card h-100 border-0 bg-light"><div class="card-body"><div class="fs-3 mb-2">▤</div><h5 class="fw-bold">Investment WHT Credits</h5><p class="text-muted small">Monitor investment interest, WHT credits and certificates.</p><a class="btn btn-primary" href="{{ url_for('tax_investment_wht') }}">Open Investment WHT Credits →</a></div></div></div><div class="col-md-6 col-xl-4"><div class="card h-100 border-0 bg-light"><div class="card-body"><div class="fs-3 mb-2">✉</div><h5 class="fw-bold">EFD Invoice Requests</h5><p class="text-muted small">Review, return for amendment, reject or process staff invoice requests.</p><a class="btn btn-primary" href="{{ url_for('efd_request_workplace') }}">Open EFD Requests →</a></div></div></div></div></div>
-<div class="row g-4 mb-4"><div class="col-xl-7"><div class="panel chart-panel h-100"><div class="panel-heading"><div><h2>Workflow pipeline</h2><p>Cases by current workflow status</p></div><span class="panel-badge blue-badge">BY STATUS</span></div><canvas id="statusChart" height="210"></canvas></div></div><div class="col-xl-5"><div class="panel chart-panel h-100"><div class="panel-heading"><div><h2>Request mix</h2><p>Cancellations vs endorsements</p></div><span class="panel-badge purple-badge">BY TYPE</span></div><canvas id="typeChart" height="210"></canvas></div></div></div>
-<div class="panel mb-4"><div class="panel-heading"><div><h2>Overdue case monitoring</h2><p>Open cases pending for {{ overdue_days }} days or more, based on submission date.</p></div><span class="panel-badge {{ 'purple-badge' if overdue_count else 'blue-badge' }}">{{ overdue_count }} OVERDUE</span></div>
-{% if overdue_cases %}<div class="table-responsive"><table class="table table-sm table-hover align-middle cettp-table"><thead><tr><th>Case</th><th>Type</th><th>Policy</th><th>Status</th><th>Age</th><th>Next step</th></tr></thead><tbody>{% for c in overdue_cases %}<tr><td><a href="{{ url_for('case_detail', case_id=c.id) }}">{{ c.reference }}</a></td><td>{{ c.case_type }}</td><td>{{ c.policy_number }}</td><td>{{ c.workflow_status }}</td><td><span class="badge text-bg-warning">{{ ((now_utc - c.created_at).days if now_utc is defined else (overdue_days)) }}+ days</span></td><td><a class="btn btn-sm btn-outline-primary" href="{{ url_for('case_detail', case_id=c.id) }}">Review case</a></td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="alert alert-success mb-0 small">No overdue open cases. Your queue is up to date.</div>{% endif %}</div>
-<div class="panel"><div class="panel-heading"><div><h2>Recent cases</h2><p>Latest requests entered into CETTP</p></div><a class="panel-action" href="{{ url_for('cases') }}">View all cases →</a></div>{% include "_case_table.html" %}</div>
+{% if dashboard_view=='group' or user.role=='Member' %}<div class="eyebrow mb-2">GROUP OVERVIEW</div>{% else %}<div class="eyebrow mb-2">INDIVIDUAL OVERVIEW{% if selected_member %} · {{selected_member.full_name}}{% endif %}</div>{% endif %}
+{% if dashboard_view=='group' or user.role=='Member' %}<div class="row g-3 mb-4">
+{% for label,value in [('SHARE',fmt(t.share)),('SOCIAL',fmt(t.social)),('Loan balance',fmt(principal)),('Interest earned',fmt(interest_realised))] %}
+<div class="col-12 col-sm-6 col-xl-3"><div class="metric-card"><div class="metric-label">{{label}}</div><div class="metric-value">{{value}}</div></div></div>{% endfor %}
+<div class="col-12 col-sm-6 col-xl-4"><div class="metric-card border border-primary"><div class="metric-label">M-KOBA BALANCE</div><div class="metric-value">{{fmt(cash)}}</div></div></div>{% if user.role!='Member' %}<div class="col-12 col-sm-6 col-xl-3"><div class="metric-card"><div class="metric-label">Active Members</div><div class="metric-value">{{members}}</div></div></div>{% endif %}
+</div>{% else %}
+{% if selected_member %}<div class="row g-3 mb-4">{% for label,value in [('SHARE',fmt(t.share)),('SOCIAL',fmt(t.social)),('Loan balance',fmt(principal)),('Interest due',fmt(interest)),('Interest earned',fmt(interest_realised)),('Net position',fmt(cash))] %}<div class="col-12 col-sm-6 col-xl-4"><div class="metric-card"><div class="metric-label">{{label}}</div><div class="metric-value">{{value}}</div></div></div>{% endfor %}</div>{% endif %}
+{% endif %}
+{% if user.role != 'Member' and dashboard_view=='individual' %}
+<div class="panel mt-4">
+  <div class="panel-head"><div><h5 class="mb-1">Individual member contribution dashboard</h5></div></div>
+  <form method="get" class="row g-2 align-items-end mb-3">
+    <input type="hidden" name="view" value="individual"><input type="hidden" name="as_at" value="{{as_at.isoformat()}}">
+    <div class="col-md-6"><label class="form-label">Select member</label><select class="form-select" name="member_id" required><option value="">Choose member...</option>{% for m in member_options %}<option value="{{m.id}}" {% if selected_member and selected_member.id==m.id %}selected{% endif %}>{{m.member_no}} · {{m.full_name}}</option>{% endfor %}</select></div>
+    <div class="col-md-2"><button class="btn btn-primary">View individual</button></div>
+  </form>
+  {% if selected_member %}
+  <div class="d-flex flex-wrap justify-content-between mb-3"><div><strong>{{selected_member.member_no}} · {{selected_member.full_name}}</strong></div><div class="small">Outstanding loan principal: <strong>{{fmt(individual_principal)}}</strong> · Interest: <strong>{{fmt(individual_interest)}}</strong></div></div>
+  <div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Contribution</th><th>Week 1</th><th>Week 2</th><th>Week 3</th><th>Week 4</th><th class="text-end">Monthly total</th></tr></thead><tbody>
+  {% for row in individual_weeks %}<tr><th>{{row.category}}</th>{% for w in row.weeks %}<td><div class="fw-semibold">Paid {{fmt(w.paid)}}</div><div class="small text-muted">Target {{fmt(w.due)}}</div></td>{% endfor %}<td class="text-end fw-semibold">{{fmt(row.total)}}</td></tr>{% endfor %}
+  </tbody><tfoot><tr><th colspan="5">Total SHARE + SOCIAL paid</th><th class="text-end">{{fmt(individual_totals.SHARE + individual_totals.SOCIAL)}}</th></tr></tfoot></table></div>
+  {% else %}<div class="text-muted">Select a member to display their individual contribution and loan details.</div>{% endif %}
+</div>
+{% endif %}
+
+{% if goal_member %}
+<div class="panel mt-4 goal-panel">
+  <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+    <div><div class="eyebrow">YOUR SAVINGS CHALLENGE · {{goal_year}}</div><h5 class="mb-1">{% if user.role=='Member' %}My yearly contribution goal{% else %}{{goal_member.full_name}} · yearly contribution goal{% endif %}</h5></div>
+    {% if user.role=='Member' %}<span class="badge text-bg-primary">Set your own target</span>{% else %}<span class="badge text-bg-light">Leader view · read only</span>{% endif %}
+  </div>
+  <div class="row g-3 align-items-center mt-1">
+    <div class="col-md-4"><div class="metric-card"><div class="metric-label">Annual target</div><div class="metric-value">{{fmt(year_goal_target)}}</div></div></div>
+    <div class="col-md-4"><div class="metric-card"><div class="metric-label">Contributed so far</div><div class="metric-value text-success">{{fmt(year_goal_actual)}}</div></div></div>
+    <div class="col-md-4"><div class="metric-card"><div class="metric-label">Remaining to goal</div><div class="metric-value">{{fmt(year_goal_remaining)}}</div></div></div>
+  </div>
+  <div class="progress mt-3" role="progressbar" aria-valuenow="{{year_goal_percent|int}}" aria-valuemin="0" aria-valuemax="100" style="height:14px"><div class="progress-bar progress-bar-striped progress-bar-animated" style="width:{{year_goal_percent}}%"></div></div>
+  <div class="d-flex justify-content-between small text-muted mt-1"><span>{{'%.1f'|format(year_goal_percent)}}% achieved</span><span>{{goal_year}} goal</span></div>
+  {% if user.role=='Member' %}
+  <form method="post" action="{{url_for('save_my_year_goal')}}" class="row g-2 align-items-end mt-3">
+    <div class="col-sm-3"><label class="form-label">Goal year</label><input class="form-control" type="number" name="year" min="2020" max="2100" value="{{goal_year}}" required></div>
+    <div class="col-sm-5"><label class="form-label">My annual contribution target (TZS)</label><input class="form-control" type="number" name="target_amount" min="1" step="0.01" value="{{year_goal_target if year_goal else ''}}" placeholder="e.g. 1,200,000" required></div>
+    <div class="col-sm-4"><button class="btn btn-primary w-100">Save / update my goal</button></div>
+  </form>
+  {% endif %}
+</div>
+{% endif %}
+
+{% if dashboard_view=='group' or selected_member or user.role=='Member' %}<div class="row g-3"><div class="col-lg-7"><div class="panel h-100"><div class="panel-head"><h5>{% if dashboard_view=='group' %}Group financial position{% else %}Individual financial position{% endif %}</h5><a href="{{url_for('reports')}}" class="small">View reports →</a></div><div class="table-responsive"><table class="table align-middle"><thead><tr><th>Category</th><th class="text-end">Amount (TZS)</th></tr></thead><tbody>
+<tr><td>SHARE contributions</td><td class="text-end">{{fmt(t.share)}}</td></tr><tr><td>SOCIAL (incl. penalties)</td><td class="text-end">{{fmt(t.social)}}</td></tr><tr><td>Penalties within SOCIAL</td><td class="text-end">{{fmt(t.penalty)}}</td></tr><tr><td>Outstanding loan principal</td><td class="text-end">{{fmt(principal)}}</td></tr><tr><td>Outstanding loan interest</td><td class="text-end">{{fmt(interest)}}</td></tr><tr><td>Realised interest collected</td><td class="text-end">{{fmt(interest_realised)}}</td></tr></tbody></table></div></div></div>
+<div class="col-lg-5"><div class="panel h-100"><div class="panel-head"><h5>Quick actions</h5></div><div class="quick-grid">
+{% if user.role!='Member' %}<a href="{{url_for('contributions')}}">＋ Record contribution</a><a href="{{url_for('loans')}}">＋ Create manual loan</a><a href="{{url_for('loan_applications')}}">▣ Review loan applications</a><a href="{{url_for('opening')}}">＋ Opening balances</a><a href="{{url_for('reconciliation')}}">⇄ M-Koba reconciliation</a><a href="{{url_for('cash_movements')}}">＋ Record M-Koba cash movement</a>{% else %}<a href="{{url_for('loan_applications')}}">＋ Apply for a loan</a><a href="{{url_for('loans')}}">▤ View my loans</a>{% endif %}<a href="{{url_for('contribution_reports')}}">▤ Contribution reports</a><a href="{{url_for('reports')}}">▤ Financial reports</a></div></div></div></div>{% elif dashboard_view=='individual' %}<div class="alert alert-info mt-4">Select a member above to load their individual financial position.</div>{% endif %}
+
+{% if user.role=='Member' %}
+<div class="panel mt-4">
+  <div class="panel-head"><div><h5 class="mb-1">My Overdues</h5></div><a href="{{url_for('overdues')}}" class="small">View details →</a></div>
+  <div class="row g-3 mb-3">
+    {% for label,value in [('Loan repayments',overdue_totals.loan),('SHARE contributions',overdue_totals.share),('SOCIAL contributions',overdue_totals.social),('Total overdue',overdue_totals.total)] %}
+    <div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-label">{{label}}</div><div class="metric-value {% if value>0 %}text-danger{% endif %}">{{fmt(value)}}</div></div></div>
+    {% endfor %}
+  </div>
+  {% if overdue_rows %}<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Obligation</th><th>Reference</th><th>Due date</th><th>Outstanding (TZS)</th><th>Days overdue</th></tr></thead><tbody>{% for item in overdue_rows[:10] %}<tr><td>{{item.category}} · {{item.description}}</td><td>{{item.reference}}</td><td>{{item.due_date.strftime('%d %b %Y')}}</td><td class="text-danger fw-semibold">{{fmt(item.outstanding)}}</td><td>{{item.days_overdue}}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="alert alert-success mb-0">You have no overdue loan repayments or SHARE/SOCIAL contributions as at {{as_at.strftime('%d %b %Y')}}.</div>{% endif %}
+</div>
+{% elif dashboard_view=='group' or selected_member %}
+<div class="panel mt-4">
+  <div class="panel-head"><div><h5 class="mb-1">{% if dashboard_view=='individual' %}Individual Overdues{% else %}Members with Overdues{% endif %}</h5></div><a href="{{url_for('overdues')}}" class="small">Open overdue register →</a></div>
+  <div class="row g-3 mb-3"><div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-label">Loan repayment overdues</div><div class="metric-value text-danger">{{fmt(overdue_totals.loan)}}</div></div></div><div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-label">SHARE contribution overdues</div><div class="metric-value text-danger">{{fmt(overdue_totals.share)}}</div></div></div><div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-label">SOCIAL contribution overdues</div><div class="metric-value text-danger">{{fmt(overdue_totals.social)}}</div></div></div><div class="col-6 col-xl-3"><div class="metric-card"><div class="metric-label">{% if dashboard_view=='individual' %}Overdue member{% else %}Members with overdues{% endif %}</div><div class="metric-value">{{overdue_summary|length}}</div></div></div></div>
+  {% if overdue_summary %}<div class="table-responsive"><table class="table table-sm align-middle"><thead><tr><th>Member</th><th>Loan overdue</th><th>SHARE overdue</th><th>SOCIAL overdue</th><th>Total overdue</th><th>Oldest overdue</th><th>Days</th></tr></thead><tbody>{% for item in overdue_summary[:12] %}<tr><td><strong>{{item.member.full_name}}</strong><div class="small text-muted">{{item.member.member_no}} · {{item.member.phone or 'No phone recorded'}}</div></td><td>{{fmt(item.loan)}}</td><td>{{fmt(item.share)}}</td><td>{{fmt(item.social)}}</td><td class="text-danger fw-semibold">{{fmt(item.total)}}</td><td>{{item.oldest.strftime('%d %b %Y')}}</td><td>{{item.max_days}}</td></tr>{% endfor %}</tbody></table></div>{% else %}<div class="alert alert-success mb-0">No members currently have overdue obligations.</div>{% endif %}
+</div>
+{% elif dashboard_view=='individual' %}<div class="alert alert-info mt-4">Select a member above to view individual overdue obligations.</div>
+{% endif %}
+
 {% endblock %}
-{% block scripts %}<script>
-const statusLabels={{ by_status|map(attribute=0)|list|tojson }}; const statusValues={{ by_status|map(attribute=1)|list|tojson }};
-const typeLabels={{ by_type|map(attribute=0)|list|tojson }}; const typeValues={{ by_type|map(attribute=1)|list|tojson }};
-Chart.defaults.font.family="'DM Sans', sans-serif"; Chart.defaults.color="#71809a";
-new Chart(document.getElementById('statusChart'),{type:'bar',data:{labels:statusLabels,datasets:[{label:'Cases',data:statusValues,backgroundColor:['#1769e8','#13a66b','#ff941f','#8250df','#18a9c8','#e65d78'],borderRadius:7,maxBarThickness:42}]},options:{responsive:true,plugins:{legend:{display:false}},scales:{x:{grid:{display:false}},y:{beginAtZero:true,ticks:{precision:0},grid:{color:'#edf1f7'}}}}});
-new Chart(document.getElementById('typeChart'),{type:'doughnut',data:{labels:typeLabels,datasets:[{data:typeValues,backgroundColor:['#1769e8','#13a66b','#ffab22','#8250df'],borderWidth:4,borderColor:'#fff',hoverOffset:8}]},options:{cutout:'67%',responsive:true,plugins:{legend:{position:'bottom',labels:{usePointStyle:true,boxWidth:8,padding:18}}}}});
-</script>{% endblock %}

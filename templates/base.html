@@ -1,73 +1,100 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#17324d">
-<title>{% block title %}CETTP | Britam{% endblock %}</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#176B87">
+<meta name="description" content="Kikoba Smart cooperative savings, lending and financial services.">
+<title>{% block title %}KIKOBA SMART{% endblock %}</title>
+<link rel="manifest" href="{{ url_for('static',filename='manifest.webmanifest') }}">
+<link rel="icon" href="{{ url_for('static',filename='icons/kikoba-192.png') }}">
 <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
-<link href="https://cdn.datatables.net/2.1.8/css/dataTables.bootstrap5.min.css" rel="stylesheet">
-<link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.min.css" rel="stylesheet">
-<link href="{{ url_for('static', filename='css/style.css') }}" rel="stylesheet">
+<link href="{{ url_for('static',filename='style.css') }}?v=1.0" rel="stylesheet">
 </head>
-<body class="cettp-app {% if request.endpoint == 'login' %}cettp-auth-page{% endif %}">
-<header class="topbar">
- <div class="topbar-inner">
-  <a class="navbar-brand" href="{{ url_for('home') }}"><span class="brand-logo">B</span><span class="brand-wordmark">BRITAM<small>CETTP · TAX &amp; COMPLIANCE</small></span></a>
-  <div class="topbar-context"><span class="context-kicker">CORPORATE WORKSPACE</span><strong>{% if current_role == 'tax' %}Tax Compliance{% elif current_role == 'initiator' %}Initiator Workspace{% else %}Tax &amp; Compliance Portal{% endif %}</strong></div>
-  <div class="topbar-actions">
-   {% if current_role == 'tax' %}<a class="top-icon-link" href="{{ url_for('notifications') }}" aria-label="Notifications"><i class="bi bi-bell"></i>{% if unread_notification_count %}<span class="notification-count">{{ unread_notification_count if unread_notification_count < 100 else '99+' }}</span>{% endif %}</a>{% endif %}
-   {% if current_role %}<div class="user-chip"><span class="user-avatar">{{ 'TC' if current_role == 'tax' else 'IN' }}</span><span class="user-chip-copy"><strong>{{ session.get('actor_name', 'CETTP User') }}</strong><small>{{ 'Administrator' if session.get('is_admin') else ('Tax Compliance' if current_role == 'tax' else 'Initiator') }}</small></span></div><a class="btn btn-outline-light btn-sm logout-btn" href="{{ url_for('logout') }}"><i class="bi bi-box-arrow-right"></i><span>Sign out</span></a>{% else %}<span class="secure-label"><i class="bi bi-shield-lock"></i> Internal access</span>{% endif %}
-  </div>
- </div>
-</header>
-<div class="app-shell {% if not current_role %}public-shell{% endif %}">
- {% if current_role %}
- <aside class="sidebar" aria-label="Primary navigation">
-  <div class="sidebar-scroll">
-   <div class="sidebar-section">WORKSPACE</div>
-   {% if session.get('is_admin') %}<a class="side-link {{ 'active' if request.endpoint == 'admin_users' else '' }}" href="{{ url_for('admin_users') }}"><i class="bi bi-people"></i><span>User Management</span></a>{% endif %}
-   <a class="side-link {{ 'active' if request.endpoint in ['dashboard','initiator_dashboard'] else '' }}" href="{{ url_for('dashboard') if current_role == 'tax' else url_for('initiator_dashboard') }}"><i class="bi bi-grid-1x2"></i><span>Overview</span></a>
-   {% if current_role == 'tax' %}<a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('smart_todo') else '' }}" href="{{ url_for('smart_todo') }}"><i class="bi bi-check2-square"></i><span>Smart to Do List</span></a>{% endif %}
-   <a class="side-link {{ 'active' if request.endpoint in ['new_case','cases','case_detail'] else '' }}" href="{{ url_for('cases') if current_role == 'initiator' else url_for('new_case') }}"><i class="bi bi-folder2-open"></i><span>{{ 'My Requests' if current_role == 'initiator' else 'New Case' }}</span></a>
-   {% if current_role == 'initiator' %}
-   <div class="sidebar-section">MY WORK</div>
-   <a class="side-link {{ 'active' if request.endpoint == 'efd_request_new' else '' }}" href="{{ url_for('efd_request_new') }}"><i class="bi bi-file-earmark-plus"></i><span>New EFD Request</span></a>
-   <a class="side-link {{ 'active' if request.endpoint == 'efd_request_my' else '' }}" href="{{ url_for('efd_request_my') }}"><i class="bi bi-receipt"></i><span>My EFD Requests</span></a>
-   {% else %}
-   <div class="sidebar-section">CASE MANAGEMENT</div>
-   <a class="side-link {{ 'active' if request.endpoint in ['cases','case_detail','tax_update','case_history'] else '' }}" href="{{ url_for('cases') }}"><i class="bi bi-clipboard-check"></i><span>Case Register</span></a>
-   <a class="side-link {{ 'active' if request.endpoint == 'efd_request_workplace' else '' }}" href="{{ url_for('efd_request_workplace') }}"><i class="bi bi-file-earmark-text"></i><span>EFD Requests</span></a>
-   <a class="side-link {{ 'active' if request.endpoint == 'notifications' else '' }}" href="{{ url_for('notifications') }}"><i class="bi bi-bell"></i><span>Notifications</span>{% if unread_notification_count %}<span class="side-count">{{ unread_notification_count }}</span>{% endif %}</a>
-   <div class="sidebar-section">TAX &amp; RECONCILIATION</div>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('bank_recon') else '' }}" href="{{ url_for('bank_recon_home') }}"><i class="bi bi-bank"></i><span>Bank Reconciliation</span></a>
-   <a class="side-link {{ 'active' if request.endpoint == 'tax_calendar' else '' }}" href="{{ url_for('tax_calendar') }}"><i class="bi bi-calendar3"></i><span>Compliance Calendar</span></a>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('tax_credit_note') else '' }}" href="{{ url_for('tax_credit_notes') }}"><i class="bi bi-file-earmark-minus"></i><span>Credit Notes</span></a>
-   <a class="side-link {{ 'active' if request.endpoint in ['reconciliation_home','vat_reconciliation_home','vat_reconciliation_import','vat_reconciliation_delete_batch','vat_reconciliation_template','vat_reconciliation_exceptions_export'] else '' }}" href="{{ url_for('vat_reconciliation_home') }}"><i class="bi bi-calculator"></i><span>VAT Reconciliation</span></a>
-   <a class="side-link {{ 'active' if request.endpoint == 'efd_compliance_home' else '' }}" href="{{ url_for('efd_compliance_home') }}"><i class="bi bi-receipt-cutoff"></i><span>EFD Compliance Check</span></a>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('wht_tin_') else '' }}" href="{{ url_for('wht_tin_home') }}"><i class="bi bi-person-vcard"></i><span>WHT TIN Matching</span></a>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('tax_vat_control') else '' }}" href="{{ url_for('tax_vat_control') }}"><i class="bi bi-journal-text"></i><span>VAT Control Account</span></a>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('tax_investment_wht') else '' }}" href="{{ url_for('tax_investment_wht') }}"><i class="bi bi-bank"></i><span>Investment WHT</span></a>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('cancellation_tracker') else '' }}" href="{{ url_for('cancellation_tracker') }}"><i class="bi bi-arrow-repeat"></i><span>Cancellation Tracker</span></a>
-   <div class="sidebar-section">ADMINISTRATION</div>
-   <a class="side-link {{ 'active' if request.endpoint and request.endpoint.startswith('tax_email') else '' }}" href="{{ url_for('tax_email_settings') }}"><i class="bi bi-envelope-gear"></i><span>Email &amp; Logs</span></a>
-   <a class="side-link" href="{{ url_for('dashboard') }}"><i class="bi bi-bar-chart-line"></i><span>Reports</span></a>
-   {% endif %}
-  </div>
-  <div class="sidebar-bottom"><div class="sidebar-brand-mark">B</div><div><strong>Britam CETTP</strong><small>Tax &amp; Compliance Platform</small></div><span class="sidebar-version">V3.8.0</span></div>
- </aside>
- {% endif %}
- <main class="main-content {% if not current_role %}no-sidebar{% endif %}">
-  {% if current_role %}<div class="page-context"><span>Britam</span><i class="bi bi-chevron-right"></i><strong>{{ 'Tax Compliance' if current_role == 'tax' else 'Initiator Workspace' }}</strong><span class="context-spacer"></span><span class="system-status"><i></i> System workspace</span></div>{% endif %}
-  {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}{% for category, message in messages %}<div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">{{ message }}<button type="button" class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}{% endif %}{% endwith %}
-  {% block content %}{% endblock %}
-  <footer class="app-footer"><span><strong>CETTP V3.8.0</strong><span class="footer-divider">·</span> Tax &amp; Compliance Portal</span><span>Internal use only · Britam Insurance (Tanzania) Limited</span></footer>
- </main>
+<body>
+{% if user %}
+<div class="app-shell">
+  <div class="sidebar-backdrop" id="sidebarBackdrop" onclick="closeKikobaMenu()" aria-hidden="true"></div>
+  <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+    <a class="brand" href="{{url_for('home')}}">
+      <span class="brand-icon">K</span><span>KIKOBA SMART<small>COOPERATIVE FINANCE</small></span>
+    </a>
+    <div class="side-caption" data-i18n="workspace">WORKSPACE</div>
+    <a class="side-link" href="{{url_for('home')}}"><span class="nav-symbol">⌂</span><span data-i18n="dashboard">Dashboard</span></a>
+    {% if user.role!='Member' %}<a class="side-link" href="{{url_for('members')}}"><span class="nav-symbol">♙</span><span data-i18n="members">Members</span></a>{% endif %}
+    <div class="side-caption" data-i18n="financialOperations">FINANCIAL OPERATIONS</div>
+    {% if user.role!='Member' %}<a class="side-link" href="{{url_for('contributions')}}"><span class="nav-symbol">＋</span><span data-i18n="recordContribution">Record contribution</span></a>{% endif %}
+    <a class="side-link" href="{{url_for('contribution_reports')}}"><span class="nav-symbol">▤</span><span data-i18n="contributionReports">Contribution reports</span></a>
+    <a class="side-link" href="{{url_for('contribution_weekly_status')}}"><span class="nav-symbol">▦</span><span data-i18n="weeklyObligations">Weekly obligations</span></a>
+    <a class="side-link" href="{{url_for('loans')}}"><span class="nav-symbol">↗</span><span data-i18n="loanTracking">Loan tracking</span></a>
+    {% if user.role=='Administrator' %}<a class="side-link" href="{{url_for('admin_rejected_loan_cleanup')}}"><span class="nav-symbol">⌫</span><span>Rejected application cleanup</span></a>{% endif %}
+    <a class="side-link" href="{{url_for('overdues')}}"><span class="nav-symbol">◷</span><span>{% if user.role=='Member' %}<span data-i18n="myOverdues">My Overdues</span>{% else %}<span data-i18n="overdueManagement">Overdue Management</span>{% endif %}</span></a>
+    <a class="side-link" href="{{url_for('loan_applications')}}"><span class="nav-symbol">▣</span><span>{% if user.role=='Member' %}<span data-i18n="applyLoan">Apply for a loan</span>{% else %}<span data-i18n="loanApplications">Loan applications</span>{% endif %}</span></a>
+    {% if user.role!='Member' %}
+    <div class="side-caption" data-i18n="groupFinance">GROUP FINANCE</div>
+    <a class="side-link" href="{{url_for('opening')}}"><span class="nav-symbol">◷</span><span data-i18n="openingHistory">Opening & history</span></a>
+    <a class="side-link" href="{{url_for('reconciliation')}}"><span class="nav-symbol">⇄</span><span data-i18n="reconciliation">M-Koba reconciliation</span></a>
+    <a class="side-link" href="{{url_for('cash_movements')}}"><span class="nav-symbol">⇅</span><span data-i18n="cashMovements">Cash movements</span></a>
+    {% endif %}
+    <a class="side-link" href="{{url_for('reports')}}"><span class="nav-symbol">▧</span><span data-i18n="financialReports">Financial reports</span></a>
+    <div class="side-caption" data-i18n="communication">COMMUNICATION</div>
+    <a class="side-link" href="{{url_for('notifications')}}"><span class="nav-symbol">♢</span><span data-i18n="notifications">Notifications</span>{% if notification_unread_count %}<span class="nav-count">{{notification_unread_count}}</span>{% endif %}</a>
+    <a class="side-link" href="{{url_for('messages')}}"><span class="nav-symbol">✉</span><span data-i18n="messages">Messages</span></a>
+    {% if user.role == 'Administrator' %}<a class="side-link" href="{{url_for('notification_email_management')}}"><span class="nav-symbol">✉</span><span data-i18n="emailManagement">Email management</span></a>{% endif %}
+    {% if user.role=='Chairman' %}<a class="side-link" href="{{url_for('contribution_approvals')}}"><span class="nav-symbol">✓</span><span data-i18n="contributionApprovals">Contribution approvals</span></a>{% endif %}
+    {% if user.role in ['Administrator','Chairman'] %}
+    <a class="side-link" href="{{url_for('notification_email_logs')}}"><span class="nav-symbol">✉</span><span data-i18n="emailLogs">Email delivery logs</span></a>
+    {% if user.role=='Administrator' %}<a class="side-link" href="{{url_for('notification_email_templates')}}"><span class="nav-symbol">▤</span><span data-i18n="emailTemplates">Email templates</span></a>{% endif %}
+    {% endif %}
+    {% if user.role=='Administrator' %}
+    <div class="side-caption" data-i18n="administration">ADMINISTRATION</div>
+    <a class="side-link" href="{{url_for('users')}}"><span class="nav-symbol">⚙</span><span data-i18n="userControl">User control</span></a>
+    <a class="side-link" href="{{url_for('settings')}}"><span class="nav-symbol">☷</span><span data-i18n="groupSettings">Group settings</span></a>
+    <a class="side-link" href="{{url_for('loan_opening_reviews')}}"><span class="nav-symbol">✓</span><span data-i18n="importReviews">Import reviews</span></a>
+    <a class="side-link" href="{{url_for('clear_loans')}}"><span class="nav-symbol">⌫</span><span data-i18n="clearLoans">Clear loans</span></a>
+    <a class="side-link" href="{{url_for('loan_reconciliation')}}"><span class="nav-symbol">⇄</span><span data-i18n="loanReconciliation">Loan reconciliation</span></a>
+    <a class="side-link" href="{{url_for('clear_monthly_entries')}}"><span class="nav-symbol">▤</span><span data-i18n="clearMonthlyEntries">Clear monthly entries</span></a>
+    <a class="side-link" href="{{url_for('contribution_reallocation')}}"><span class="nav-symbol">⇄</span><span>Contribution reallocation</span></a>
+    <a class="side-link admin-danger" href="{{url_for('reset_operational_data')}}"><span class="nav-symbol">⌫</span><span data-i18n="clearAllRecords">Clear all records</span></a>
+    {% endif %}
+    <div class="sidebar-bottom">
+      <div class="user-chip"><div class="avatar">{{user.full_name[:1]|upper}}</div><div class="user-chip-copy"><strong>{{user.full_name}}</strong><small>{{user.role}}</small></div></div>
+      <a class="signout" href="{{url_for('logout')}}" data-i18n="signOut">Sign out ↗</a>
+    </div>
+  </aside>
+  <div class="main-area">
+    <header class="top-header">
+      <button class="menu-toggle" type="button" onclick="toggleKikobaMenu()" aria-label="Open navigation" aria-controls="sidebar">☰</button>
+      <div class="header-brand"><span class="top-kicker" data-i18n="cooperativeWorkspace">COOPERATIVE WORKSPACE</span><strong data-i18n="memberFinancialServices">Member & Financial Services</strong></div>
+      <div class="header-right">
+        <label class="language-control" aria-label="Language"><span class="visually-hidden">Language</span><select id="languageSelect" class="form-select form-select-sm" onchange="setKikobaLanguage(this.value)"><option value="en">EN</option><option value="sw">SW</option></select></label>
+        <button class="theme-toggle" type="button" onclick="toggleKikobaTheme()" aria-label="Toggle light and dark mode" title="Toggle appearance"><span id="themeIcon">☾</span></button>
+        <span class="online-dot"></span><span class="small secure-label" data-i18n="secureWorkspace">Secure workspace</span>
+      </div>
+    </header>
+    <main class="content-area">
+{% else %}
+<div class="public-toolbar">
+  <label class="language-control"><span class="visually-hidden">Language</span><select id="languageSelect" class="form-select form-select-sm" onchange="setKikobaLanguage(this.value)"><option value="en">EN</option><option value="sw">SW</option></select></label>
+  <button class="theme-toggle" type="button" onclick="toggleKikobaTheme()" aria-label="Toggle light and dark mode"><span id="themeIcon">☾</span></button>
 </div>
-<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<main class="container-fluid px-3 px-lg-4 py-4 public-content">
+{% endif %}
+{% with messages=get_flashed_messages(with_categories=true) %}{% for cat,msg in messages %}<div class="alert alert-{{cat}} alert-dismissible fade show" role="alert">{{msg}}<button class="btn-close" data-bs-dismiss="alert"></button></div>{% endfor %}{% endwith %}
+{% block content %}{% endblock %}
+</main>
+{% if user %}
+  </div>
+  <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+    <a href="{{url_for('home')}}" class="mobile-nav-item"><span>⌂</span><small data-i18n="home">Home</small></a>
+    <a href="{{url_for('loans')}}" class="mobile-nav-item"><span>▣</span><small data-i18n="accounts">Accounts</small></a>
+    <a href="{{url_for('contribution_reports')}}" class="mobile-nav-item"><span>⇄</span><small data-i18n="activity">Activity</small></a>
+    <a href="{{url_for('notifications')}}" class="mobile-nav-item mobile-alert-link"><span>♢{% if notification_unread_count %}<i>{{notification_unread_count}}</i>{% endif %}</span><small data-i18n="alerts">Alerts</small></a>
+    <button type="button" class="mobile-nav-item" onclick="toggleKikobaMenu()"><span>☰</span><small data-i18n="more">More</small></button>
+  </nav>
+{% endif %}
+<footer class="app-footer">KIKOBA SMART · V1.0 · TZS · Owned and controlled by Kishkwambi Technologies</footer>
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-<script src="https://cdn.datatables.net/2.1.8/js/dataTables.min.js"></script>
-<script src="https://cdn.datatables.net/2.1.8/js/dataTables.bootstrap5.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-<script src="{{ url_for('static', filename='js/app.js') }}"></script>
-{% block scripts %}{% endblock %}
+<script src="{{ url_for('static',filename='mobile.js') }}"></script>
+{% if user %}<script>if('serviceWorker' in navigator){window.addEventListener('load',()=>navigator.serviceWorker.register('/service-worker.js').catch(()=>{}));}</script>{% endif %}
 </body></html>
