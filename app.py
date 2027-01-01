@@ -1,4 +1,4 @@
-import os, secrets, csv, io, hashlib, re, json, smtplib, ssl, html
+import os, secrets, csv, io, hashlib, re, json, smtplib, ssl, html, threading
 from datetime import datetime, date, timedelta
 from calendar import monthrange
 from decimal import Decimal, ROUND_HALF_UP
@@ -14,6 +14,8 @@ from email.message import EmailMessage
 from reportlab.pdfgen import canvas
 db = SQLAlchemy()
 migrate = Migrate()
+_REMINDER_GENERATION_LOCK = threading.Lock()
+_REMINDER_ADVISORY_LOCK_KEY = 731925151
 CUT_OFF = date(2026, 10, 31)
 LOAN_SNAPSHOT_DATE = date(2026, 10, 30)
 ROLES = ["Administrator", "Chairman", "Secretary", "Treasurer", "Accountant", "Member"]
@@ -329,6 +331,43 @@ class KikobaNotificationRecipient(db.Model):
     updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
     __table_args__ = (db.UniqueConstraint("target_type", "target_id", name="uq_kikoba_notification_recipient"),)
 
+class KikobaNotificationPushRun(db.Model):
+    __tablename__ = "kikoba_notification_push_run"
+    id = db.Column(db.Integer, primary_key=True)
+    source = db.Column(db.String(30), nullable=False, default="automatic")
+    status = db.Column(db.String(20), nullable=False, default="Success")
+    candidates_found = db.Column(db.Integer, nullable=False, default=0)
+    notifications_created = db.Column(db.Integer, nullable=False, default=0)
+    emails_queued = db.Column(db.Integer, nullable=False, default=0)
+    skipped_recipients = db.Column(db.Integer, nullable=False, default=0)
+    duplicate_suppressed = db.Column(db.Integer, nullable=False, default=0)
+    details_json = db.Column(db.Text, nullable=False, default="[]")
+    started_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    completed_at = db.Column(db.DateTime)
+
+class KikobaWithdrawalRequest(db.Model):
+    """Withdrawal request; ledger is affected only after authorised approval."""
+    __tablename__ = "kikoba_withdrawal_request"
+    id = db.Column(db.Integer, primary_key=True)
+    reference = db.Column(db.String(50), unique=True, nullable=False, index=True)
+    member_id = db.Column(db.Integer, db.ForeignKey("member.id"), nullable=False, index=True)
+    amount = db.Column(db.Numeric(14,2), nullable=False)
+    reason = db.Column(db.String(1000), nullable=False)
+    initiated_by_user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=False)
+    approval_role = db.Column(db.String(30), nullable=False)
+    status = db.Column(db.String(20), nullable=False, default="Pending", index=True)
+    share_deduction = db.Column(db.Numeric(14,2))
+    social_deduction = db.Column(db.Numeric(14,2))
+    reviewed_by_user_id = db.Column(db.Integer, db.ForeignKey("user.id"))
+    reviewed_at = db.Column(db.DateTime)
+    rejection_reason = db.Column(db.String(1000))
+    transaction_id = db.Column(db.Integer, db.ForeignKey("transaction.id"))
+    cash_movement_id = db.Column(db.Integer, db.ForeignKey("cash_movement.id"))
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    member = db.relationship("Member")
+    initiator = db.relationship("User", foreign_keys=[initiated_by_user_id])
+    reviewer = db.relationship("User", foreign_keys=[reviewed_by_user_id])
+
 class KikobaEmailTemplate(db.Model):
     __tablename__ = "kikoba_email_template"
     id = db.Column(db.Integer, primary_key=True)
@@ -370,23 +409,41 @@ def _notification_email(target_type, target_id):
                 return linked_setting, linked_setting.email
     return None, None
 
-def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None, immediate=False, force_email=False):
-    if user_id or member_id:
+def kikoba_notify(title, body, category="General", member_id=None, user_id=None, target_url=None, email=True, template_key=None, template_data=None, immediate=False, force_email=False, in_app=True):
+    outcome={"notification_created":False,"email_queued":False,"skip_reason":None,"delivery_id":None}
+    if in_app and (user_id or member_id):
         db.session.add(KikobaNotification(recipient_user_id=user_id, recipient_member_id=member_id,
             title=title, body=body, category=category, target_url=target_url))
+        outcome["notification_created"]=True
     if not email:
-        return
+        outcome["skip_reason"]="Email generation disabled for this notification"
+        return outcome
     target_type, target_id = ("member", member_id) if member_id else (("user", user_id) if user_id else (None, None))
     if not target_type:
-        return
+        outcome["skip_reason"]="No notification recipient was specified"
+        return outcome
     setting, address = _notification_email(target_type, target_id)
     if not address:
-        return
+        raw=KikobaNotificationRecipient.query.filter_by(target_type=target_type,target_id=target_id).first()
+        if raw and not raw.email:
+            reason="Missing email address"
+        elif raw and not raw.verified:
+            reason="Unverified email address"
+        elif raw and not raw.enabled:
+            reason="Email notifications disabled"
+        else:
+            reason="No verified and enabled email address is configured"
+        outcome["skip_reason"]=reason
+        return outcome
     if setting.categories_json:
         try: categories=json.loads(setting.categories_json)
         except Exception: categories=["all"]
-        if not force_email and "all" not in categories and category not in categories:
-            return
+        # Accept legacy category labels without rewriting users' saved preferences.
+        aliases={"Loan reminder":"Loan repayment reminder", "Overdue loan reminder":"Overdue reminder", "Overdue contribution reminder":"Overdue contribution"}
+        normalized={aliases.get(str(c),str(c)) for c in categories}
+        if not force_email and "all" not in normalized and category not in normalized:
+            outcome["skip_reason"]=f"Notification category excluded by recipient preferences: {category}"
+            return outcome
     subject, email_body = title, body
     if template_key:
         tpl=KikobaEmailTemplate.query.filter_by(template_key=template_key).first()
@@ -398,11 +455,22 @@ def kikoba_notify(title, body, category="General", member_id=None, user_id=None,
             email_body=tpl.body.format_map(values)
     if target_url and os.getenv("APP_BASE_URL"):
         email_body += "\n\nOpen Kikoba Smart: " + os.getenv("APP_BASE_URL").rstrip("/") + target_url
+    # Scheduled-notification idempotency only. Do not suppress immediate
+    # transaction receipts, contribution confirmations or approval events.
+    scheduled_categories={"Overdue reminder","Overdue contribution","Loan repayment reminder","Monthly statement","Administrator report"}
+    if category in scheduled_categories:
+        recent=KikobaEmailDelivery.query.filter_by(recipient_email=address,category=category,subject=subject).filter(
+            KikobaEmailDelivery.status.in_(["Queued","Sending","Sent"]),
+            KikobaEmailDelivery.created_at>=datetime.utcnow()-timedelta(hours=48)).first()
+        if recent:
+            outcome["skip_reason"]="Duplicate notification prevention"
+            return outcome
     delivery = KikobaEmailDelivery(recipient_email=address, subject=subject, body=email_body, category=category)
-    db.session.add(delivery)
-    db.session.flush()
+    db.session.add(delivery); db.session.flush()
+    outcome.update({"email_queued":True,"delivery_id":delivery.id})
     if immediate:
         db.session.info.setdefault("kikoba_immediate_email_ids", []).append(delivery.id)
+    return outcome
 
 def current_user():
     uid = session.get("user_id")
@@ -1048,6 +1116,24 @@ def create_app():
             app.logger.exception("Kikoba queued email worker failed")
             return {"status":"error","message":"Email worker failed; inspect application logs"}, 500
 
+    @app.route("/internal/reminder-worker", methods=["POST"])
+    def internal_reminder_worker():
+        configured_token=os.getenv("KIKOBA_REMINDER_WORKER_TOKEN", "")
+        supplied=request.headers.get("Authorization", "")
+        if not configured_token:
+            return {"status":"error","message":"Reminder worker token is not configured"}, 503
+        if not secrets.compare_digest(supplied, "Bearer " + configured_token):
+            return {"status":"error","message":"Unauthorized"}, 401
+        try:
+            result=generate_kikoba_reminders(source="cron-job.org")
+            if result.get("locked"):
+                return {"status":"skipped","message":"Another reminder-generation run is in progress; this run made no changes",**result}, 409
+            return {"status":"success",**result}, 200
+        except Exception:
+            db.session.rollback()
+            app.logger.exception("Kikoba reminder generation worker failed")
+            return {"status":"error","message":"Reminder generation failed; inspect application logs"}, 500
+
     @app.context_processor
     def inject():
         u=current_user()
@@ -1475,6 +1561,115 @@ def create_app():
         db.session.commit(); deliver_immediate_kikoba_emails(); flash("Contribution approved and posted to the financial ledger.","success")
         return redirect(url_for("contribution_approvals"))
 
+    @app.route("/withdrawals", methods=["GET", "POST"])
+    @login_required
+    def withdrawals():
+        u = current_user()
+        leader_roles = {"Administrator", "Chairman", "Secretary", "Treasurer"}
+        if request.method == "POST":
+            try:
+                target_id = u.member_id if u.role == "Member" else request.form.get("member_id", type=int)
+                if not target_id: raise ValueError("Select the member whose contributions will be withdrawn.")
+                member = Member.query.filter_by(id=target_id, active=True).first()
+                if not member: raise ValueError("Select an active member.")
+                if u.role == "Member" and target_id != u.member_id: abort(403)
+                if u.role not in leader_roles and u.role != "Member": abort(403)
+                amount = money(request.form.get("amount")); reason = (request.form.get("reason") or "").strip()
+                if amount <= 0: raise ValueError("Withdrawal amount must be greater than zero.")
+                if not reason: raise ValueError("A reason for the withdrawal is required.")
+                if len(reason) > 1000: raise ValueError("Withdrawal reason cannot exceed 1,000 characters.")
+                balances = mkoba_balance_components(date.today(), member.id)
+                available = max(money(balances["share"]), Decimal("0")) + max(money(balances["social"]), Decimal("0"))
+                pending = money(db.session.query(func.coalesce(func.sum(KikobaWithdrawalRequest.amount), 0)).filter(
+                    KikobaWithdrawalRequest.member_id == member.id, KikobaWithdrawalRequest.status == "Pending").scalar())
+                if amount > available - pending:
+                    raise ValueError(f"Requested amount exceeds available contributions after pending requests. Available: TZS {fmt(max(available-pending, Decimal('0')))}.")
+                chairperson_member = User.query.filter_by(member_id=member.id, role="Chairman", active=True).first()
+                approval_role = "Secretary" if chairperson_member else "Chairman"
+                ref = "WDR-" + secrets.token_hex(6).upper()
+                item = KikobaWithdrawalRequest(reference=ref, member_id=member.id, amount=amount, reason=reason,
+                    initiated_by_user_id=u.id, approval_role=approval_role)
+                db.session.add(item); db.session.flush()
+                for leader in User.query.filter(User.role.in_(["Chairman","Secretary","Treasurer"]), User.active.is_(True), User.id != u.id, User.role != approval_role).all():
+                    kikoba_notify("Withdrawal request submitted",
+                        f"{u.full_name} submitted withdrawal {ref} for {member.full_name}: TZS {fmt(amount)}. Reason: {reason}. Approval required from {approval_role}.",
+                        "Approval", user_id=leader.id, target_url=url_for("withdrawals"), email=True, immediate=True)
+                for approver in User.query.filter_by(role=approval_role, active=True).all():
+                    if approver.id != u.id:
+                        kikoba_notify("Withdrawal awaiting your approval",
+                            f"Withdrawal {ref} for {member.full_name}, amount TZS {fmt(amount)}. Initiated by {u.full_name}. Reason: {reason}.",
+                            "Approval", user_id=approver.id, target_url=url_for("withdrawals"), email=True, immediate=True)
+                db.session.commit(); deliver_immediate_kikoba_emails()
+                flash(f"Withdrawal request {ref} submitted for {approval_role} approval. No balances have been changed.", "success")
+            except ValueError as exc:
+                db.session.rollback(); flash(str(exc), "danger")
+            return redirect(url_for("withdrawals"))
+        q = KikobaWithdrawalRequest.query.order_by(KikobaWithdrawalRequest.created_at.desc())
+        if u.role == "Member": q = q.filter_by(member_id=u.member_id)
+        rows = q.limit(500).all()
+        pending_approvals = [x for x in rows if x.status == "Pending" and x.approval_role == u.role and x.initiated_by_user_id != u.id] if u.role in {"Chairman","Secretary"} else []
+        member_balances = {}
+        linked_member = db.session.get(Member, u.member_id) if u.role == "Member" and u.member_id else None
+        selected_members = Member.query.filter_by(active=True).order_by(Member.full_name).all() if u.role != "Member" else ([linked_member] if linked_member and linked_member.active else [])
+        for m in selected_members:
+            if m:
+                b = mkoba_balance_components(date.today(), m.id)
+                member_balances[m.id] = {"share": max(money(b["share"]), Decimal("0")), "social": max(money(b["social"]), Decimal("0"))}
+        return render_template("withdrawals.html", rows=rows, members=selected_members,
+            pending_approvals=pending_approvals, member_balances=member_balances, fmt=fmt)
+
+    @app.route("/withdrawals/<int:withdrawal_id>/<action>", methods=["POST"])
+    @login_required
+    def review_withdrawal(withdrawal_id, action):
+        if action not in {"approve", "reject"}: abort(404)
+        u = current_user(); item = db.get_or_404(KikobaWithdrawalRequest, withdrawal_id)
+        if item.status != "Pending":
+            flash("This withdrawal request has already been reviewed.", "warning"); return redirect(url_for("withdrawals"))
+        if u.role != item.approval_role or u.id == item.initiated_by_user_id: abort(403)
+        rejection_reason = (request.form.get("reason") or "").strip()
+        if action == "reject":
+            if not rejection_reason:
+                flash("Enter a reason for rejecting the withdrawal.", "danger"); return redirect(url_for("withdrawals"))
+            item.status="Rejected"; item.rejection_reason=rejection_reason[:1000]
+            item.reviewed_by_user_id=u.id; item.reviewed_at=datetime.utcnow()
+            kikoba_notify("Withdrawal request rejected", f"Withdrawal {item.reference} was rejected by {u.full_name}. Reason: {item.rejection_reason}",
+                "Approval", user_id=item.initiated_by_user_id, target_url=url_for("withdrawals"), email=True, immediate=True)
+            kikoba_notify("Withdrawal request rejected", f"Your withdrawal {item.reference} for TZS {fmt(item.amount)} was rejected. Reason: {item.rejection_reason}",
+                "Approval", member_id=item.member_id, target_url=url_for("withdrawals"), email=True, immediate=True)
+            db.session.commit(); deliver_immediate_kikoba_emails()
+            flash("Withdrawal rejected. No financial balances were changed.", "success"); return redirect(url_for("withdrawals"))
+        member=db.session.get(Member,item.member_id)
+        if not member or not member.active: abort(409, description="The linked member is inactive; withdrawal cannot be approved.")
+        balances=mkoba_balance_components(date.today(),member.id)
+        share_available=max(money(balances["share"]),Decimal("0")); social_available=max(money(balances["social"]),Decimal("0"))
+        other_pending=money(db.session.query(func.coalesce(func.sum(KikobaWithdrawalRequest.amount),0)).filter(
+            KikobaWithdrawalRequest.member_id==member.id, KikobaWithdrawalRequest.status=="Pending", KikobaWithdrawalRequest.id!=item.id).scalar())
+        total_available=share_available+social_available-other_pending
+        if money(item.amount)>total_available:
+            flash(f"Cannot approve: available contributions after other pending requests are TZS {fmt(max(total_available,Decimal('0')))}.","danger")
+            return redirect(url_for("withdrawals"))
+        share_take=min(share_available,money(item.amount)); social_take=money(item.amount)-share_take
+        if social_take>social_available:
+            flash("Insufficient available shares and social contributions. No entries were posted.","danger"); return redirect(url_for("withdrawals"))
+        created=[]
+        for suffix, category, deduction, label in [("S","SHARE",share_take,"shares"),("C","SOCIAL",social_take,"social")]:
+            if deduction:
+                tx=Transaction(reference=f"{item.reference}-{suffix}",member_id=member.id,txn_type="Withdrawal",category=category,
+                    amount=-deduction,transaction_date=date.today(),description=f"Approved withdrawal {item.reference}; {label} deduction. Reason: {item.reason}",created_by=u.id)
+                db.session.add(tx); db.session.flush(); created.append(tx)
+        cash=CashMovement(movement_date=date.today(),category="Withdrawal",amount=money(item.amount),direction="OUT",
+            description=f"Approved withdrawal {item.reference} for {member.full_name}; shares {fmt(share_take)}, social {fmt(social_take)}.",created_by=u.id)
+        db.session.add(cash); db.session.flush()
+        item.status="Approved"; item.share_deduction=share_take; item.social_deduction=social_take
+        item.reviewed_by_user_id=u.id; item.reviewed_at=datetime.utcnow(); item.transaction_id=created[0].id if created else None; item.cash_movement_id=cash.id
+        kikoba_notify("Withdrawal approved", f"Withdrawal {item.reference} for TZS {fmt(item.amount)} approved. Shares deducted: TZS {fmt(share_take)}; social deducted: TZS {fmt(social_take)}.",
+            "Approval", user_id=item.initiated_by_user_id, target_url=url_for("withdrawals"), email=True, immediate=True)
+        kikoba_notify("Withdrawal approved", f"Your withdrawal {item.reference} approved. Total: TZS {fmt(item.amount)}; shares: {fmt(share_take)}; social: {fmt(social_take)}.",
+            "Approval", member_id=item.member_id, target_url=url_for("withdrawals"), email=True, immediate=True)
+        db.session.commit(); deliver_immediate_kikoba_emails()
+        flash(f"Withdrawal approved and posted. Shares: TZS {fmt(share_take)}; social: TZS {fmt(social_take)}. M-Koba cash movement recorded.","success")
+        return redirect(url_for("withdrawals"))
+
     @app.route("/notifications", endpoint="notifications")
     @login_required
     def notification_centre():
@@ -1495,7 +1690,13 @@ def create_app():
     @roles_required("Administrator","Chairman")
     def notification_email_logs():
         rows=KikobaEmailDelivery.query.order_by(KikobaEmailDelivery.created_at.desc()).limit(500).all()
-        return render_template("email_logs.html",rows=rows,smtp_status=kikoba_smtp_status())
+        runs=KikobaNotificationPushRun.query.order_by(KikobaNotificationPushRun.started_at.desc()).limit(100).all()
+        delivery_counts={status:KikobaEmailDelivery.query.filter_by(status=status).count() for status in ["Queued","Sending","Sent","Failed"]}
+        recipient_counts={"unverified":KikobaNotificationRecipient.query.filter_by(verified=False).count(),
+            "disabled":KikobaNotificationRecipient.query.filter_by(enabled=False).count(),
+            "missing":KikobaNotificationRecipient.query.filter(or_(KikobaNotificationRecipient.email.is_(None),KikobaNotificationRecipient.email=="")).count()}
+        return render_template("email_logs.html",rows=rows,runs=runs,smtp_status=kikoba_smtp_status(),
+            delivery_counts=delivery_counts,recipient_counts=recipient_counts)
 
     @app.route("/notifications/email-logs/<int:delivery_id>/retry",methods=["POST"])
     @roles_required("Administrator","Chairman")
@@ -1527,7 +1728,7 @@ def create_app():
                 item.verified=(request.form.get("verified") == "on")
                 item.enabled=(request.form.get("enabled") == "on")
                 cats=request.form.getlist("categories")
-                item.categories_json=json.dumps(cats or ["all"])
+                item.categories_json=json.dumps(cats)
                 db.session.commit()
                 flash("Notification email settings saved by Administrator.", "success")
             return redirect(url_for("notification_email_management"))
@@ -1541,75 +1742,182 @@ def create_app():
         ensure_kikoba_email_templates(); db.session.commit()
         return render_template("email_templates.html",rows=KikobaEmailTemplate.query.order_by(KikobaEmailTemplate.template_key).all())
 
+    def generate_kikoba_reminders(source="automatic"):
+        """Generate Kikoba notifications and email outbox rows independently and idempotently."""
+        if not _REMINDER_GENERATION_LOCK.acquire(blocking=False):
+            return {"locked":True,"candidates_found":0,"notifications_created":0,"emails_queued":0,
+                    "emails_sent":0,"emails_failed":0,"skipped_recipients":0,"duplicate_suppressed":0,"details":[]}
+        run=None
+        try:
+            # PostgreSQL advisory transaction lock also protects across Render instances.
+            if db.engine.dialect.name == "postgresql":
+                got_lock=db.session.execute(text("SELECT pg_try_advisory_xact_lock(:key)"),{"key":_REMINDER_ADVISORY_LOCK_KEY}).scalar()
+                if not got_lock:
+                    db.session.rollback()
+                    return {"locked":True,"candidates_found":0,"notifications_created":0,"emails_queued":0,
+                            "emails_sent":0,"emails_failed":0,"skipped_recipients":0,"duplicate_suppressed":0,"details":[]}
+            run=KikobaNotificationPushRun(source=source,status="Running")
+            db.session.add(run); db.session.flush()
+            today=date.today()
+            stats={"locked":False,"candidates_found":0,"notifications_created":0,"emails_queued":0,
+                   "emails_sent":0,"emails_failed":0,"skipped_recipients":0,"duplicate_suppressed":0,"details":[]}
+            def record(title, member, category, result):
+                if result.get("notification_created"): stats["notifications_created"]+=1
+                if result.get("email_queued"): stats["emails_queued"]+=1
+                elif result.get("skip_reason"):
+                    reason=result["skip_reason"]
+                    if reason=="Duplicate notification prevention": stats["duplicate_suppressed"]+=1
+                    else: stats["skipped_recipients"]+=1
+                    stats["details"].append({"recipient":member.full_name if member else title,"category":category,"reason":reason})
+            def email_exists_recently(member_id, user_id, category, subject):
+                target_type,target_id=("member",member_id) if member_id else ("user",user_id)
+                setting,address=_notification_email(target_type,target_id)
+                if not address: return False
+                return KikobaEmailDelivery.query.filter_by(recipient_email=address,category=category,subject=subject).filter(
+                    KikobaEmailDelivery.status.in_(["Queued","Sending","Sent"]),
+                    KikobaEmailDelivery.created_at>=datetime.utcnow()-timedelta(hours=48)).first() is not None
+
+            # Upcoming loan instalments: due in 3 days, 1 day, or today.
+            due_dates=[today+timedelta(days=3),today+timedelta(days=1),today]
+            due_rows=LoanInstallment.query.filter(LoanInstallment.due_date.in_(due_dates)).all()
+            for inst in due_rows:
+                loan=db.session.get(Loan,inst.loan_id)
+                if not loan or loan.status in {"Closed","Fully Paid","Cancelled"}: continue
+                principal=max(Decimal("0"),money(inst.principal_due)-money(inst.principal_paid))
+                interest=max(Decimal("0"),money(inst.interest_due)-money(inst.interest_paid))
+                if principal+interest<=0: continue
+                stats["candidates_found"]+=1
+                days=(inst.due_date-today).days
+                label="due today" if days==0 else f"due in {days} day(s)"
+                title=f"Loan repayment reminder — {label}"
+                body=f"Your instalment {inst.installment_no} for loan {loan.loan_no} is {label} ({inst.due_date.isoformat()}). Principal due: {fmt(principal)} TZS; interest due: {fmt(interest)} TZS."
+                already=KikobaNotification.query.filter_by(recipient_member_id=loan.member_id,title=title).filter(
+                    KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first()
+                member=db.session.get(Member,loan.member_id)
+                if already:
+                    if email_exists_recently(loan.member_id,None,"Loan repayment reminder",title):
+                        stats["duplicate_suppressed"]+=1
+                        continue
+                    result=kikoba_notify(title,body,"Loan repayment reminder",member_id=loan.member_id,target_url="/loans",email=True,in_app=False)
+                else:
+                    result=kikoba_notify(title,body,"Loan repayment reminder",member_id=loan.member_id,target_url="/loans",email=True)
+                record(title,member,"Loan repayment reminder",result)
+
+            # Detailed overdue loan statement. In-app reminder dedupe and email
+            # 48-hour suppression are separate: only a real queued/sent email
+            # suppresses another email; Failed or excluded emails remain eligible.
+            overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).order_by(LoanInstallment.due_date,LoanInstallment.installment_no).all()
+            by_member={}
+            for inst in overdue:
+                p=max(Decimal("0"),money(inst.principal_due)-money(inst.principal_paid))
+                i=max(Decimal("0"),money(inst.interest_due)-money(inst.interest_paid))
+                if p+i<=0: continue
+                loan=db.session.get(Loan,inst.loan_id)
+                if loan and loan.status not in {"Closed","Fully Paid","Cancelled"}:
+                    by_member.setdefault(loan.member_id,[]).append((loan,inst,p,i,p+i))
+            stats["candidates_found"]+=len(by_member)
+            for mid,items in by_member.items():
+                title="Overdue loan repayment statement"
+                member=items[0][0].member
+                existing_notice=KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).order_by(KikobaNotification.created_at.desc()).first()
+                if not existing_notice or (datetime.utcnow()-existing_notice.created_at).total_seconds()>=48*60*60:
+                    total_p=sum((x[2] for x in items),Decimal("0")); total_i=sum((x[3] for x in items),Decimal("0")); total=total_p+total_i
+                    oldest=max((today-x[1].due_date).days for x in items)
+                    lines=[f"Dear {member.full_name if member else 'Member'},","","Our records indicate that one or more loan instalments remain unpaid after their due dates. This is a detailed statement of the outstanding amounts currently recorded in KIKOBA SMART.","",f"MEMBER: {member.full_name if member else 'Member'}",f"LOAN ACCOUNTS WITH OVERDUE INSTALMENTS: {len(set(x[0].loan_no for x in items))}",f"OVERDUE INSTALMENTS: {len(items)}",f"OLDEST OVERDUE: {oldest} day(s)","","OVERDUE INSTALMENT DETAILS","----------------------------------------------------------------"]
+                    for loan,inst,p,i,out in items:
+                        lines.extend([f"Loan reference: {loan.loan_no}",f"Instalment: {inst.installment_no} of {loan.installments}",f"Due date: {inst.due_date.strftime('%d %B %Y')}",f"Days overdue: {(today-inst.due_date).days}",f"Principal originally due: TZS {fmt(inst.principal_due)}",f"Principal paid: TZS {fmt(inst.principal_paid)}",f"Principal outstanding: TZS {fmt(p)}",f"Interest originally due: TZS {fmt(inst.interest_due)}",f"Interest paid: TZS {fmt(inst.interest_paid)}",f"Interest outstanding: TZS {fmt(i)}",f"INSTALMENT OUTSTANDING: TZS {fmt(out)}","----------------------------------------------------------------"])
+                    lines.extend(["","TOTAL OVERDUE SUMMARY",f"Outstanding principal: TZS {fmt(total_p)}",f"Outstanding interest: TZS {fmt(total_i)}",f"TOTAL AMOUNT OVERDUE: TZS {fmt(total)}","","Please arrange payment. If you have already paid, provide the payment date, amount and transaction reference to the Treasurer for verification. Contact group leadership if you need to discuss a repayment arrangement.","","This notice is repeated every two days while an overdue balance remains.","","Regards,","VISIONARIES COOPERATIVE – KIKOBA SMART"])
+                    result=kikoba_notify(title,"\n".join(lines),"Overdue reminder",member_id=mid,target_url="/overdues",email=True)
+                    record(title,member,"Overdue reminder",result)
+                else:
+                    stats["duplicate_suppressed"]+=1
+                    # An existing in-app notice does not suppress an email retry.
+                    setting,address=_notification_email("member",mid)
+                    if address:
+                        email_recent=KikobaEmailDelivery.query.filter_by(recipient_email=address,category="Overdue reminder",subject=title).filter(
+                            KikobaEmailDelivery.status.in_(["Queued","Sending","Sent"]),
+                            KikobaEmailDelivery.created_at>=datetime.utcnow()-timedelta(hours=48)).first()
+                        if not email_recent:
+                            total_p=sum((x[2] for x in items),Decimal("0")); total_i=sum((x[3] for x in items),Decimal("0")); total=total_p+total_i
+                            body=f"Dear {member.full_name if member else 'Member'},\n\nYour overdue loan instalments remain outstanding. Total principal: TZS {fmt(total_p)}; interest: TZS {fmt(total_i)}; total overdue: TZS {fmt(total)}. Please contact group leadership."
+                            result=kikoba_notify(title,body,"Overdue reminder",member_id=mid,target_url="/overdues",email=True,in_app=False)
+                            record(title,member,"Overdue reminder",result)
+                        else:
+                            stats["duplicate_suppressed"]+=1
+                    else:
+                        result=kikoba_notify(title,"", "Overdue reminder",member_id=mid,email=True,in_app=False)
+                        record(title,member,"Overdue reminder",result)
+
+            # Contribution arrears
+            overdue_rows=overdue_obligations(today)
+            overdue_by_member={}
+            for row in overdue_rows:
+                if row["kind"] in {"SHARE","SOCIAL"}:
+                    overdue_by_member.setdefault(row["member"].id,[]).append(row)
+            stats["candidates_found"]+=len(overdue_by_member)
+            for mid,items in overdue_by_member.items():
+                title="Overdue contribution reminder"
+                existing=KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).filter(
+                    KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first()
+                total=sum((x["outstanding"] for x in items),Decimal("0")); member=items[0]["member"]
+                body=f"Your outstanding SHARE/SOCIAL contribution obligations total {fmt(total)} TZS. Please make payment or contact the group leadership."
+                if existing:
+                    if email_exists_recently(mid,None,"Overdue contribution",title):
+                        stats["duplicate_suppressed"]+=1; continue
+                    result=kikoba_notify(title,body,"Overdue contribution",member_id=mid,target_url="/overdues",email=True,in_app=False)
+                else:
+                    result=kikoba_notify(title,body,"Overdue contribution",member_id=mid,target_url="/overdues",email=True)
+                record(title,member,"Overdue contribution",result)
+
+            # Monthly statements and administrator report on day one.
+            if today.day==1:
+                previous=today.replace(day=1)-timedelta(days=1); first=previous.replace(day=1)
+                for member in Member.query.filter_by(active=True).all():
+                    title=f"Monthly contribution statement — {previous.strftime('%B %Y')}"
+                    existing=KikobaNotification.query.filter_by(recipient_member_id=member.id,title=title).first()
+                    body=f"Your contribution statement for {previous.strftime('%B %Y')} is available in the portal. Sign in to view or print your PDF statement."
+                    if existing and email_exists_recently(member.id,None,"Monthly statement",title):
+                        stats["duplicate_suppressed"]+=1; continue
+                    result=kikoba_notify(title,body,"Monthly statement",member_id=member.id,target_url=f"/contributions/reports/export.pdf?start={first.isoformat()}&end={previous.isoformat()}",email=True,in_app=not bool(existing))
+                    record(title,member,"Monthly statement",result)
+                admin_title=f"Consolidated contribution report — {previous.strftime('%B %Y')}"
+                admin_body=f"The consolidated group contribution report for {previous.strftime('%B %Y')} is ready. Sign in to the Kikoba Smart administrator portal to review and export the report."
+                for admin_user in User.query.filter(User.role.in_(["Administrator","Chairman"]),User.active.is_(True)).all():
+                    existing=KikobaNotification.query.filter_by(recipient_user_id=admin_user.id,title=admin_title).first()
+                    if existing and email_exists_recently(None,admin_user.id,"Administrator report",admin_title):
+                        stats["duplicate_suppressed"]+=1; continue
+                    result=kikoba_notify(admin_title,admin_body,"Administrator report",user_id=admin_user.id,target_url="/contributions/reports?report_type=group",email=True,in_app=not bool(existing))
+                    record(admin_title,None,"Administrator report",result)
+            run.candidates_found=stats["candidates_found"]
+            run.notifications_created=stats["notifications_created"]
+            run.emails_queued=stats["emails_queued"]
+            run.skipped_recipients=stats["skipped_recipients"]
+            run.duplicate_suppressed=stats["duplicate_suppressed"]
+            run.details_json=json.dumps(stats["details"])
+            run.status="Success"; run.completed_at=datetime.utcnow()
+            db.session.commit()
+            stats["reminder_candidates_processed"]=stats["candidates_found"]
+            return stats
+        except Exception as exc:
+            db.session.rollback()
+            try:
+                failed_run=KikobaNotificationPushRun(source=source,status="Failed",details_json=json.dumps([{"error":str(exc)[:1000]}]),completed_at=datetime.utcnow())
+                db.session.add(failed_run); db.session.commit()
+            except Exception:
+                db.session.rollback()
+            raise
+        finally:
+            _REMINDER_GENERATION_LOCK.release()
+
     @app.cli.command("queue-kikoba-reminders")
     def queue_kikoba_reminders():
-        """Queue due-date reminders; schedule this command daily on Render."""
-        today=date.today(); queued=0
-        for inst in LoanInstallment.query.filter(LoanInstallment.due_date.in_([today+timedelta(days=3),today+timedelta(days=1),today])).all():
-            loan=db.session.get(Loan,inst.loan_id)
-            if not loan: continue
-            if (money(inst.principal_due)-money(inst.principal_paid))+(money(inst.interest_due)-money(inst.interest_paid))<=0: continue
-            days=(inst.due_date-today).days
-            label="due today" if days==0 else f"due in {days} day(s)"
-            title=f"Loan repayment reminder — {label}"
-            body=f"Your instalment {inst.installment_no} for loan {loan.loan_no} is {label} ({inst.due_date.isoformat()}). Principal due: {fmt(money(inst.principal_due)-money(inst.principal_paid))} TZS; interest due: {fmt(money(inst.interest_due)-money(inst.interest_paid))} TZS."
-            already=KikobaNotification.query.filter_by(recipient_member_id=loan.member_id,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first()
-            if not already:
-                kikoba_notify(title,body,"Loan reminder",member_id=loan.member_id,target_url="/loans",email=True); queued+=1
-        # Detailed overdue loan statement: send immediately on first overdue day,
-        # then repeat only after two full days have elapsed since the last notice.
-        overdue=LoanInstallment.query.filter(LoanInstallment.due_date<today).order_by(LoanInstallment.due_date,LoanInstallment.installment_no).all()
-        by_member={}
-        for inst in overdue:
-            principal_out=max(Decimal("0"),money(inst.principal_due)-money(inst.principal_paid))
-            interest_out=max(Decimal("0"),money(inst.interest_due)-money(inst.interest_paid))
-            outstanding=principal_out+interest_out
-            if outstanding<=0: continue
-            loan=db.session.get(Loan,inst.loan_id)
-            if loan and loan.status not in {"Closed", "Fully Paid", "Cancelled"}:
-                by_member.setdefault(loan.member_id,[]).append((loan,inst,principal_out,interest_out,outstanding))
-        for mid,items in by_member.items():
-            title="Overdue loan repayment statement"
-            last_notice=KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).order_by(KikobaNotification.created_at.desc()).first()
-            if last_notice and (datetime.utcnow()-last_notice.created_at).total_seconds() < 48*60*60:
-                continue
-            member=items[0][0].member
-            total_principal=sum((x[2] for x in items),Decimal("0"))
-            total_interest=sum((x[3] for x in items),Decimal("0"))
-            total_outstanding=total_principal+total_interest
-            oldest=max((today-x[1].due_date).days for x in items)
-            lines=[f"Dear {member.full_name if member else 'Member'},", "", "Our records indicate that one or more loan instalments remain unpaid after their due dates. This is a detailed statement of the outstanding amounts currently recorded in KIKOBA SMART.", "", f"MEMBER: {member.full_name if member else 'Member'}", f"LOAN ACCOUNTS WITH OVERDUE INSTALMENTS: {len(set(x[0].loan_no for x in items))}", f"OVERDUE INSTALMENTS: {len(items)}", f"OLDEST OVERDUE: {oldest} day(s)", "", "OVERDUE INSTALMENT DETAILS", "----------------------------------------------------------------"]
-            for loan,inst,principal_out,interest_out,outstanding in items:
-                lines.extend([f"Loan reference: {loan.loan_no}", f"Instalment: {inst.installment_no} of {loan.installments}", f"Due date: {inst.due_date.strftime('%d %B %Y')}", f"Days overdue: {(today-inst.due_date).days}", f"Principal originally due: TZS {fmt(inst.principal_due)}", f"Principal paid: TZS {fmt(inst.principal_paid)}", f"Principal outstanding: TZS {fmt(principal_out)}", f"Interest originally due: TZS {fmt(inst.interest_due)}", f"Interest paid: TZS {fmt(inst.interest_paid)}", f"Interest outstanding: TZS {fmt(interest_out)}", f"INSTALMENT OUTSTANDING: TZS {fmt(outstanding)}", "----------------------------------------------------------------"])
-            lines.extend(["", "TOTAL OVERDUE SUMMARY", f"Outstanding principal: TZS {fmt(total_principal)}", f"Outstanding interest: TZS {fmt(total_interest)}", f"TOTAL AMOUNT OVERDUE: TZS {fmt(total_outstanding)}", "", "PAYMENT AND FOLLOW-UP", "Please arrange payment of the outstanding amount. If you have already made a payment that is not reflected, provide the payment date, amount and transaction reference to the Treasurer for verification. If you are unable to clear the amount immediately, contact the group leadership to discuss a practical repayment arrangement.", "", "This notice will be repeated every two days while an overdue balance remains. Further reminders will stop once the overdue instalments have been fully settled and the records updated.", "", "Regards,", "VISIONARIES COOPERATIVE – KIKOBA SMART"])
-            body="\n".join(lines)
-            kikoba_notify(title,body,"Overdue reminder",member_id=mid,target_url="/overdues",email=True); queued+=1
-        overdue_rows=overdue_obligations(today)
-        overdue_by_member={}
-        for row in overdue_rows:
-            if row["kind"] in {"SHARE","SOCIAL"}:
-                overdue_by_member.setdefault(row["member"].id,[]).append(row)
-        for mid,items in overdue_by_member.items():
-            title="Overdue contribution reminder"
-            if KikobaNotification.query.filter_by(recipient_member_id=mid,title=title).filter(KikobaNotification.created_at>=datetime.combine(today,datetime.min.time())).first(): continue
-            total=sum((x["outstanding"] for x in items),Decimal("0"))
-            kikoba_notify(title,f"Your outstanding SHARE/SOCIAL contribution obligations total {fmt(total)} TZS. Please make payment or contact the group leadership.","Overdue contribution",member_id=mid,target_url="/overdues",email=True); queued+=1
-        # On the first day of each month, notify each member that the prior-month
-        # statement is available through their authenticated portal session.
-        if today.day==1:
-            previous=(today.replace(day=1)-timedelta(days=1)); first=previous.replace(day=1)
-            for member in Member.query.filter_by(active=True).all():
-                title=f"Monthly contribution statement — {previous.strftime('%B %Y')}"
-                if KikobaNotification.query.filter_by(recipient_member_id=member.id,title=title).first(): continue
-                kikoba_notify(title,f"Your contribution statement for {previous.strftime('%B %Y')} is available in the portal. Sign in to view or print your PDF statement.","Monthly statement",member_id=member.id,
-                    target_url=f"/contributions/reports/export.pdf?start={first.isoformat()}&end={previous.isoformat()}",email=True); queued+=1
-            admin_title=f"Consolidated contribution report — {previous.strftime('%B %Y')}"
-            admin_body=f"The consolidated group contribution report for {previous.strftime('%B %Y')} is ready. Sign in to the Kikoba Smart administrator portal to review and export the report."
-            for admin_user in User.query.filter(User.role.in_(["Administrator","Chairman"]),User.active.is_(True)).all():
-                if admin_user.member_id:
-                    kikoba_notify(admin_title,admin_body,"Administrator report",user_id=admin_user.id,
-                        target_url="/contributions/reports?report_type=group",email=True); queued+=1
-        db.session.commit(); print(f"Queued {queued} reminder/statement/report notification(s).")
+        result=generate_kikoba_reminders(source="flask-cli")
+        if result.get("locked"):
+            print("Reminder generation skipped: another run is already in progress.")
+        else:
+            print(json.dumps({k:v for k,v in result.items() if k!="details"},sort_keys=True))
+            if result.get("details"):
+                print("Recipient exclusions: " + json.dumps(result["details"]))
 
     def kikoba_smtp_status():
         """Report presence of SMTP settings without exposing credential values."""
@@ -2698,7 +3006,7 @@ def create_app():
                         item.verified=(request.form.get("verified")=="on")
                         item.enabled=(request.form.get("enabled")=="on")
                         cats=request.form.getlist("categories")
-                        item.categories_json=json.dumps(cats or ["all"])
+                        item.categories_json=json.dumps(cats)
                     db.session.commit()
                     flash("User email and notification preferences updated.", "success")
                 return redirect(url_for("users"))
@@ -2729,7 +3037,7 @@ def create_app():
             except Exception: user_email_categories[uid]=["all"]
         return render_template("users.html",users=User.query.order_by(User.full_name).all(),members=Member.query.all(),
             roles=ROLES,user_email_settings=user_email_settings,user_email_categories=user_email_categories,
-            notification_categories=['Contribution','Approval','Loan reminder','Loan repayment reminder','Loan repayment receipt','Monthly statement','Administrator report','Announcement','General'])
+            notification_categories=['Overdue reminder','Overdue contribution','Loan repayment reminder','Loan repayment receipt','Contribution','Approval','Monthly statement','Administrator report','Announcement','General'])
     @app.route("/users/<int:user_id>/delete", methods=["POST"])
     @roles_required("Administrator")
     def delete_user(user_id):
@@ -3583,10 +3891,11 @@ def create_app():
         """Create only new Kikoba-owned approval/notification tables; never alter shared tables."""
         tables=[KikobaPendingContribution.__table__,KikobaNotification.__table__,
             KikobaEmailDelivery.__table__,KikobaEmailTemplate.__table__,KikobaNotificationRecipient.__table__,
+            KikobaNotificationPushRun.__table__, KikobaWithdrawalRequest.__table__,
             OpeningContributionAllocation.__table__]
         db.metadata.create_all(bind=db.engine,tables=tables,checkfirst=True)
         ensure_kikoba_email_templates(); db.session.commit()
-        print("Created/verified only Kikoba pending-contribution and notification tables; default templates ensured.")
+        print("Created/verified Kikoba pending-contribution, withdrawal and notification tables; default templates ensured.")
 
     @app.cli.command("init-db")
     def init_db():

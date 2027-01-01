@@ -1,4 +1,2 @@
-KIKOBA SMART V1.0
+KIKOBA SMART V3.2.52 – Withdrawal Request and Approval Workflow
 Owned and controlled by Kishkwambi Technologies
-Release: V1.0 branding and ownership identity; includes the existing V3.2.50 application functionality.
-Latest V1.0 correction: Administrator overdue reminder re-push now supports all overdue members or one selected member, with immediate email delivery attempts and recipient fallback to an eligible verified linked login address.
